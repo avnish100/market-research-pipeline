@@ -3,10 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "test": "node --test --import tsx tests/**/*.test.ts"
+    "dev": "node node_modules/next/dist/bin/next dev",
+    "build": "node node_modules/next/dist/bin/next build",
+    "start": "node node_modules/next/dist/bin/next start",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "samples:generate": "node --import tsx scripts/generate-samples.ts",
+    "seed:demo": "node --import tsx scripts/seed-demo.ts",
+    "test":"node --test --import tsx tests/**/*.test.ts"
   },
   "dependencies": {
     "next": "16.4.6",

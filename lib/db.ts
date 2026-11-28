@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import type { Document, Insight, Project, ProjectDetail, WorkItem } from "./types";
+import { buildMetrics } from "./metrics";
+import type { Document, Insight, Project, ProjectDetail, RunRecord, WorkItem } from "./types";
 
 const configuredRoot = process.env.AXON_DATA_DIR;
 const root = configuredRoot ? path.resolve(/* turbopackIgnore: true */ configuredRoot) : path.join(process.cwd(), "data");
@@ -52,6 +53,11 @@ db.exec(`
   );
 `);
 
+// Added after the first release; CREATE TABLE IF NOT EXISTS does not alter an existing database.
+for (const column of ["analyst TEXT", "run_metrics TEXT", "baseline_minutes REAL"]) {
+  try { db.exec(`ALTER TABLE projects ADD COLUMN ${column}`); } catch { /* column already exists */ }
+}
+
 const json = <T>(value: string | null): T | null => (value ? JSON.parse(value) as T : null);
 type DbValue = string | number | bigint | Uint8Array | null;
 const all = <T>(sql: string, ...params: DbValue[]) => db.prepare(sql).all(...params) as T[];
@@ -74,7 +80,7 @@ export function projectExists(id: string): boolean {
 }
 
 export function getProject(id: string): ProjectDetail | null {
-  const project = get<Project>("SELECT id,name,objective,geography,status,stage,progress,created_at,updated_at FROM projects WHERE id=?", id);
+  const project = get<Project>("SELECT id,name,objective,geography,status,stage,progress,analyst,baseline_minutes,created_at,updated_at FROM projects WHERE id=?", id);
   if (!project) return null;
   const documents = all<Document>("SELECT id,project_id,company,year,filename,pages,characters,created_at FROM documents WHERE project_id=? ORDER BY company", id);
   const rawItems = all<Omit<WorkItem, "payload" | "decision"> & { payload: string; decision: string | null }>("SELECT id,project_id,type,title,description,priority,status,payload,decision,created_at FROM work_items WHERE project_id=? ORDER BY status='open' DESC, created_at DESC", id);
@@ -88,7 +94,10 @@ export function getProject(id: string): ProjectDetail | null {
     numericClaims: Number(get<{ n: number }>("SELECT COUNT(*) n FROM claims WHERE project_id=?", id)?.n || 0),
     openReviews: Number(get<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", id)?.n || 0),
   };
-  return { ...project, documents, workItems, insights, report, stats };
+  const run = json<RunRecord>(get<{ run_metrics: string | null }>("SELECT run_metrics FROM projects WHERE id=?", id)?.run_metrics ?? null);
+  const metrics = buildMetrics({ run, baselineMinutes: project.baseline_minutes ?? null, analyst: project.analyst ?? null, documents: documents.length, passages: stats.cleanEvidence, claims: stats.numericClaims, workItems, insights,
+    evidenceIds: new Set(all<{ id: string }>("SELECT id FROM evidence WHERE project_id=?", id).map(x => x.id)) });
+  return { ...project, documents, workItems, insights, report, stats, metrics };
 }
 
 export function addDocument(row: { projectId: string; company: string; year: number; filename: string; path: string; pages: number; text: string }): Document {

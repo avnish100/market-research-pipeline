@@ -8,6 +8,8 @@ export type Project = {
   status: "draft" | "running" | "review" | "complete" | "failed";
   stage: Stage;
   progress: number;
+  analyst?: string | null;
+  baseline_minutes?: number | null;
   created_at: string;
   updated_at: string;
 };
@@ -46,7 +48,29 @@ export type Insight = {
   evidence_ids: string[];
 };
 
+/** What the pipeline records while it runs (stored as JSON in projects.run_metrics). */
+export type RunRecord = {
+  stages: Partial<Record<Stage, { startedAt: string; endedAt?: string }>>;
+  analyst?: "llm" | "offline";
+  droppedInsights?: number;
+  removedCitations?: number;
+};
+
+export type RunMetrics = {
+  recorded: boolean;
+  stages: Array<{ stage: Stage; label: string; startedAt: string | null; endedAt: string | null; ms: number | null }>;
+  pipelineMs: number | null;
+  documents: number; passages: number; claims: number; conflicts: number;
+  approved: number; rejected: number; open: number; carriedOver: number;
+  reviewMs: number | null; untimedDecisions: number;
+  insights: number; traceableInsights: number;
+  analystKind: "llm" | "offline" | null; analyst: string | null;
+  droppedInsights: number | null; removedCitations: number | null;
+  baselineMinutes: number | null; savedMs: number | null;
+};
+
 export type ProjectDetail = Project & {
+  metrics: RunMetrics;
   documents: Document[];
   workItems: WorkItem[];
   insights: Insight[];
