@@ -1,0 +1,15 @@
+ALPHA MOTORS ANNUAL REPORT 2024
+
+Financial performance
+Revenue reached EUR 153.2 billion in 2024. Adjusted operating margin was 12.6%. Free cash flow was 8.4 billion and profit remained resilient despite pricing pressure.
+
+Electrification and segments
+Battery electric vehicle deliveries increased as the company expanded charging partnerships and battery investment. The passenger cars segment delivered the majority of revenue, while financial services supported customer affordability.
+
+Competitive position and demand
+Vehicle deliveries and market share improved in core European markets. Customer orders remained stable, although consumer demand varied by country and price segment.
+
+Risks and opportunities
+Supply chain constraints, regulation, tariffs and software execution remain material risks. New model launches, autonomous driving software and battery cost reductions create opportunities for growth.
+
+This sample document exists only for automated end-to-end testing of the proof-of-concept ingestion pipeline.
