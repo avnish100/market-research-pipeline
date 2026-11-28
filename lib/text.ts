@@ -30,6 +30,27 @@ export function isNoise(text: string): boolean {
   return text.length < 45 || letterRatio < 0.45 || boilerplate.some(x => lower.includes(x));
 }
 
+export type DetectedYear = { year: number; source: "text" | "filename" };
+
+/**
+ * Reads the reporting year from a report's cover text ("FISCAL YEAR 2025", "FY 2024/25" → 2025), falling back
+ * to a year in the filename. Only the opening of the text is searched so prior-year table columns are ignored.
+ */
+export function detectReportYear(text: string, filename = ""): DetectedYear | null {
+  const head = normalizeText(text).slice(0, 600);
+  const fromText = head.match(/\b(?:fiscal\s+year|FY)\s*((?:19|20)\d{2})(?:\s*[/–-]\s*(\d{2,4}))?\b/i);
+  if (fromText) return { year: fiscalEndYear(fromText[1], fromText[2]), source: "text" };
+  const fromName = filename.match(/(?:^|[^0-9])((?:19|20)\d{2})(?:[_-]((?:19|20)?\d{2}))?(?![0-9])/);
+  return fromName ? { year: fiscalEndYear(fromName[1], fromName[2]), source: "filename" } : null;
+}
+
+function fiscalEndYear(start: string, end?: string): number {
+  const first = Number(start);
+  if (!end) return first;
+  const second = end.length === 2 ? Number(start.slice(0, 2) + end) : Number(end);
+  return second === first + 1 ? second : first;
+}
+
 export type NumericClaim = { metric: string; value: number; unit: string };
 
 export function extractNumericClaims(text: string): NumericClaim[] {

@@ -1,44 +1,61 @@
 import OpenAI from "openai";
 import { execute, queryAll, queryOne, touchProject, transaction } from "./db";
 import { extractNumericClaims, fingerprint, isNoise, similarity, splitEvidence } from "./text";
+import { parseJsonReply, resolveLlm, type LlmConfig } from "./llm";
+import type { RunRecord, Stage } from "./types";
+import { THEMES } from "./themes";
 
 type SourceDocument = { id: string; company: string; year: number; raw_text: string; pages: number };
 type Evidence = { id: string; document_id: string; content: string; confidence: number; company: string; year: number };
 type Claim = { id: string; evidence_id: string; company: string; metric: string; value: number; unit: string; year: number };
+type ConflictPayload = { options: Claim[]; values?: number[] };
+type ResolvedConflict = { status: "approved" | "rejected"; payload: string; decision: string | null; resolved_at: string | null };
+type ReviewDecision = { action: "approve" | "reject"; selectedClaimId?: string; note?: string; durationSeconds?: number };
+type CitationCounts = { droppedInsights: number; removedCitations: number };
 
-const categories: Record<string, string[]> = {
-  "Financial performance": ["revenue", "margin", "profit", "ebit", "cash flow", "return on sales", "earnings"],
-  "Electrification": ["electric", "bev", "battery", "charging", "electrification", "zero-emission"],
-  "Competitive position": ["market share", "deliveries", "sales volume", "competition", "position", "premium"],
-  "Segments": ["segment", "passenger cars", "commercial vehicles", "mobility", "financial services"],
-  "Consumer demand": ["demand", "customer", "orders", "consumer", "pricing", "affordability"],
-  "Risks": ["risk", "uncertainty", "shortage", "regulation", "tariff", "supply chain", "impairment"],
-  "Opportunities": ["opportunity", "growth", "expansion", "launch", "investment", "software", "autonomous"],
-};
+const categories: Record<string, string[]> = Object.fromEntries(THEMES.map(t => [t.name, t.keywords]));
 
 export async function runPipeline(projectId: string) {
   const documents = queryAll<SourceDocument>("SELECT id,company,year,raw_text,pages FROM documents WHERE project_id=?", projectId);
   if (!documents.length) throw new Error("Upload at least one PDF before starting the pipeline.");
 
   execute("DELETE FROM evidence WHERE project_id=?", projectId);
-  execute("DELETE FROM work_items WHERE project_id=?", projectId);
+  // Resolved conflicts survive until findConflicts has re-applied them to the new run.
+  execute("DELETE FROM work_items WHERE project_id=? AND (type<>'metric_conflict' OR status='open')", projectId);
   execute("DELETE FROM insights WHERE project_id=?", projectId);
   execute("DELETE FROM reports WHERE project_id=?", projectId);
+  setAnalyst(projectId, null);
+  execute("UPDATE projects SET run_metrics=? WHERE id=?", JSON.stringify({ stages: {} } satisfies RunRecord), projectId);
 
   touchProject(projectId, { status: "running", stage: "collect", progress: 10 });
-  collect(projectId, documents);
+  await timed(projectId, "collect", () => collect(projectId, documents));
   touchProject(projectId, { stage: "clean", progress: 28 });
-  clean(projectId);
+  await timed(projectId, "clean", () => clean(projectId));
   touchProject(projectId, { stage: "validate", progress: 46 });
-  validate(projectId);
+  await timed(projectId, "validate", () => validate(projectId));
   touchProject(projectId, { stage: "analyze", progress: 64 });
-  await analyze(projectId);
+  await timed(projectId, "analyze", () => analyze(projectId));
   touchProject(projectId, { stage: "structure", progress: 82 });
-  createCoverageReview(projectId, documents);
+  await timed(projectId, "structure", () => createCoverageReview(projectId, documents));
 
   const open = queryOne<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", projectId)?.n || 0;
   if (open > 0) touchProject(projectId, { status: "review", stage: "structure", progress: 88 });
   else await finalizeProject(projectId);
+}
+
+function updateRun(projectId: string, change: (run: RunRecord) => void) {
+  const stored = queryOne<{ run_metrics: string | null }>("SELECT run_metrics FROM projects WHERE id=?", projectId)?.run_metrics;
+  const run: RunRecord = stored ? JSON.parse(stored) as RunRecord : { stages: {} };
+  change(run);
+  execute("UPDATE projects SET run_metrics=? WHERE id=?", JSON.stringify(run), projectId);
+}
+
+/** Runs one stage and records when it started and ended; a stage that throws keeps only its start. */
+async function timed(projectId: string, stage: Stage, work: () => void | Promise<void>) {
+  const startedAt = new Date().toISOString();
+  updateRun(projectId, run => { run.stages[stage] = { startedAt }; });
+  await work();
+  updateRun(projectId, run => { run.stages[stage] = { startedAt, endedAt: new Date().toISOString() }; });
 }
 
 function collect(projectId: string, documents: SourceDocument[]) {
@@ -83,7 +100,14 @@ function validate(projectId: string) {
 
 function findConflicts(projectId: string) {
   const claims = queryAll<Claim>("SELECT id,evidence_id,company,metric,value,unit,year FROM claims WHERE project_id=?", projectId);
+  const earlier = new Map<string, ResolvedConflict>();
+  for (const row of queryAll<ResolvedConflict>("SELECT status,payload,decision,resolved_at FROM work_items WHERE project_id=? AND type='metric_conflict' AND status<>'open'", projectId)) {
+    const { options, values } = JSON.parse(row.payload) as ConflictPayload;
+    earlier.set(conflictSignature(options[0], values || distinct(options.map(x => x.value))), row);
+  }
   const created = new Set<string>();
+  transaction(() => {
+  execute("DELETE FROM work_items WHERE project_id=? AND type='metric_conflict'", projectId);
   for (let i = 0; i < claims.length; i++) for (let j = i + 1; j < claims.length; j++) {
     const a = claims[i], b = claims[j];
     if (a.company !== b.company || a.year !== b.year || a.unit !== b.unit || similarity(a.metric, b.metric) < 0.55) continue;
@@ -91,12 +115,35 @@ function findConflicts(projectId: string) {
     const key = [a.company, a.year, a.metric.toLowerCase().slice(0, 18)].join("|");
     if (delta > 0.025 && !created.has(key)) {
       created.add(key);
-      execute(`INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+      // Every value reported for this metric, so that a newly added figure reopens the review.
+      const values = distinct(claims.filter(c => c.company === a.company && c.year === a.year && c.unit === a.unit && Math.max(similarity(c.metric, a.metric), similarity(c.metric, b.metric)) >= 0.55).map(c => c.value));
+      const carried = carryOver(earlier.get(conflictSignature(a, values)), [a, b]);
+      execute(`INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,decision,created_at,resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
         crypto.randomUUID(), projectId, "metric_conflict", `${a.company}: conflicting ${a.metric.trim()} values`,
         `Two source passages report ${a.value} ${a.unit} and ${b.value} ${b.unit} for ${a.year}. Select the value that should be used in the report.`,
-        delta > 0.1 ? "high" : "medium", "open", JSON.stringify({ options: [a, b] }), new Date().toISOString());
+        delta > 0.1 ? "high" : "medium", carried?.status || "open", JSON.stringify({ options: [a, b], values }), carried?.decision || null, new Date().toISOString(), carried?.resolvedAt || null);
     }
   }
+  });
+}
+
+const distinct = (values: number[]) => [...new Set(values)].sort((x, y) => x - y);
+
+function conflictSignature(claim: Claim, values: number[]): string {
+  return JSON.stringify([claim.company, claim.year, claim.unit, claim.metric.trim().toLowerCase(), values]);
+}
+
+/** Re-applies an earlier reviewer decision to the same conflict, pointing it at the new run's claim ids. */
+function carryOver(previous: ResolvedConflict | undefined, options: Claim[]) {
+  if (!previous?.decision) return null;
+  const decision = JSON.parse(previous.decision) as ReviewDecision & { carriedOver?: boolean };
+  if (previous.status === "approved") {
+    const before = (JSON.parse(previous.payload) as ConflictPayload).options.find(x => x.id === decision.selectedClaimId);
+    const now = options.find(x => x.value === before?.value);
+    if (!now) return null;
+    decision.selectedClaimId = now.id;
+  }
+  return { status: previous.status, decision: JSON.stringify({ ...decision, carriedOver: true }), resolvedAt: previous.resolved_at };
 }
 
 async function analyze(projectId: string) {
@@ -107,11 +154,37 @@ async function analyze(projectId: string) {
       .filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 6).map(x => x.row);
   }
 
-  if (process.env.OPENAI_API_KEY) {
-    try { await llmAnalyze(projectId, selected); return; }
-    catch (error) { console.error("LLM analysis failed; using deterministic analyst", error); }
+  const llm = resolveLlm();
+  const failures: string[] = [];
+  const counts: CitationCounts = { droppedInsights: 0, removedCitations: 0 };
+  if (llm) {
+    for (const model of [llm.model, ...llm.fallbackModels]) {
+      try {
+        await llmAnalyze(projectId, selected, llm, model, counts);
+        updateRun(projectId, run => Object.assign(run, { analyst: "llm", ...counts }));
+        setAnalyst(projectId, `${llm.provider === "gemini" ? "Gemini" : "OpenAI"} (${model})${failures.length ? ` after ${failures.join(", ")}` : ""}`);
+        return;
+      } catch (error) {
+        failures.push(`${model} ${describeFailure(error)}`);
+        console.error(`LLM analysis failed (${llm.provider}, ${model})`, error);
+      }
+    }
+    console.error("No LLM model succeeded; using deterministic analyst");
   }
   deterministicAnalyze(projectId, selected);
+  // Keep the counts if a model answered but nothing it returned was usable.
+  updateRun(projectId, run => Object.assign(run, { analyst: "offline" }, counts.droppedInsights || counts.removedCitations ? counts : {}));
+  setAnalyst(projectId, `Offline analyst (${llm ? `LLM unavailable: ${failures.join(", ")}` : "no LLM configured"})`);
+}
+
+function setAnalyst(projectId: string, analyst: string | null) {
+  execute("UPDATE projects SET analyst=? WHERE id=?", analyst, projectId);
+}
+
+function describeFailure(error: unknown): string {
+  if (error instanceof OpenAI.APIConnectionTimeoutError) return "timed out";
+  if (error instanceof OpenAI.APIError && error.status) return `returned ${error.status}`;
+  return "failed";
 }
 
 function deterministicAnalyze(projectId: string, selected: Record<string, Evidence[]>) {
@@ -125,26 +198,35 @@ function deterministicAnalyze(projectId: string, selected: Record<string, Eviden
   }
 }
 
-async function llmAnalyze(projectId: string, selected: Record<string, Evidence[]>) {
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+async function llmAnalyze(projectId: string, selected: Record<string, Evidence[]>, llm: LlmConfig, model: string, counts: CitationCounts) {
+  // No SDK retries: a busy or slow model is replaced by the next one instead, which keeps a run within minutes.
+  const client = new OpenAI({ apiKey: llm.apiKey, baseURL: llm.baseURL, timeout: llm.timeoutMs, maxRetries: 0 });
   const pack = Object.entries(selected).flatMap(([category, rows]) => rows.map(row => `[${row.id}] ${category} | ${row.company} ${row.year}: ${row.content}`)).join("\n").slice(0, 60000);
   const completion = await client.chat.completions.create({
-    model: process.env.OPENAI_MODEL || "gpt-5-mini",
+    model,
     response_format: { type: "json_object" },
     messages: [
-      { role: "system", content: "You are an automotive market research analyst. Return JSON with an insights array. Each insight must contain category, title, body, confidence (0-1), and evidence_ids. Use only supplied evidence, cite at least one exact evidence id, distinguish facts from inference, and avoid investment advice." },
-      { role: "user", content: `Produce 5-8 comparative insights across financials, electrification, segments, demand, risks and opportunities. Evidence:\n${pack}` },
+      { role: "system", content: `You are an automotive market research analyst. Return JSON with an insights array. Each insight must contain category, title, body, confidence (0-1), and evidence_ids. category must be exactly one of: ${THEMES.map(t => t.name).join(", ")}. Use only supplied evidence, cite at least one exact evidence id, distinguish facts from inference, and avoid investment advice.` },
+      { role: "user", content: `Produce 5-8 comparative insights that compare companies with each other, covering as many of the categories as the evidence supports. Evidence:\n${pack}` },
     ],
   });
-  const parsed = JSON.parse(completion.choices[0]?.message?.content || "{}") as { insights?: Array<{ category: string; title: string; body: string; confidence: number; evidence_ids: string[] }> };
+  const parsed = parseJsonReply<{ insights?: Array<{ category: string; title: string; body: string; confidence: number; evidence_ids: string[] }> }>(completion.choices[0]?.message?.content);
   const validEvidence = new Set(Object.values(selected).flat().map(x => x.id));
   const now = new Date().toISOString();
-  for (const insight of parsed.insights || []) {
-    const ids = (insight.evidence_ids || []).filter(id => validEvidence.has(id));
-    if (!ids.length) continue;
-    execute(`INSERT INTO insights (id,project_id,category,title,body,confidence,evidence_ids,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-      crypto.randomUUID(), projectId, insight.category.slice(0, 80), insight.title.slice(0, 180), insight.body.slice(0, 1800), Math.max(0, Math.min(1, insight.confidence)), JSON.stringify(ids), now);
-  }
+  const checked = (parsed.insights || []).map(insight => {
+    const cited = insight.evidence_ids || [], valid = cited.filter(id => validEvidence.has(id));
+    counts.removedCitations += cited.length - valid.length;
+    if (!valid.length) counts.droppedInsights++;
+    return { ...insight, evidence_ids: valid };
+  });
+  const usable = checked.filter(insight => insight.evidence_ids.length && insight.category && insight.title && insight.body);
+  if (!usable.length) throw new Error("The model returned no insight with valid evidence.");
+  transaction(() => {
+    for (const insight of usable) {
+      execute(`INSERT INTO insights (id,project_id,category,title,body,confidence,evidence_ids,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+        crypto.randomUUID(), projectId, insight.category.slice(0, 80), insight.title.slice(0, 180), insight.body.slice(0, 1800), Math.max(0, Math.min(1, Number(insight.confidence) || 0)), JSON.stringify(insight.evidence_ids), now);
+    }
+  });
 }
 
 function createCoverageReview(projectId: string, documents: SourceDocument[]) {
@@ -159,10 +241,15 @@ function createCoverageReview(projectId: string, documents: SourceDocument[]) {
   }
 }
 
-export async function resolveWorkItem(projectId: string, itemId: string, decision: { action: "approve" | "reject"; selectedClaimId?: string; note?: string }) {
-  const item = queryOne<{ id: string }>("SELECT id FROM work_items WHERE id=? AND project_id=? AND status='open'", itemId, projectId);
+export async function resolveWorkItem(projectId: string, itemId: string, decision: ReviewDecision) {
+  const item = queryOne<{ id: string; type: string; payload: string }>("SELECT id,type,payload FROM work_items WHERE id=? AND project_id=? AND status='open'", itemId, projectId);
   if (!item) throw new Error("Open review item not found.");
-  execute("UPDATE work_items SET status=?,decision=?,resolved_at=? WHERE id=?", decision.action === "approve" ? "approved" : "rejected", JSON.stringify(decision), new Date().toISOString(), itemId);
+  const recorded: typeof decision = { ...decision };
+  if (item.type === "metric_conflict" && decision.action === "approve") {
+    const options = (JSON.parse(item.payload) as { options?: Claim[] }).options || [];
+    if (!options.some(option => option.id === decision.selectedClaimId)) throw new Error("Select one of the conflicting values before approving.");
+  } else delete recorded.selectedClaimId;
+  execute("UPDATE work_items SET status=?,decision=?,resolved_at=? WHERE id=?", decision.action === "approve" ? "approved" : "rejected", JSON.stringify(recorded), new Date().toISOString(), itemId);
   const remaining = queryOne<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", projectId)?.n || 0;
   if (remaining === 0) await finalizeProject(projectId);
 }
@@ -170,7 +257,16 @@ export async function resolveWorkItem(projectId: string, itemId: string, decisio
 export async function finalizeProject(projectId: string) {
   const { buildReport } = await import("./report");
   touchProject(projectId, { status: "running", stage: "deliver", progress: 94 });
-  const content = buildReport(projectId);
-  execute("INSERT INTO reports (project_id,content,created_at) VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at", projectId, content, new Date().toISOString());
+  const save = () => { execute("INSERT INTO reports (project_id,content,created_at) VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET content=excluded.content,created_at=excluded.created_at", projectId, buildReport(projectId), new Date().toISOString()); };
+  await timed(projectId, "deliver", save);
+  save(); // Rebuilt so the metrics appendix includes the delivery stage itself.
   touchProject(projectId, { status: "complete", stage: "deliver", progress: 100 });
+}
+
+/** Saves the manual baseline and, if a report exists, rebuilds it so the appendix matches. */
+export async function setBaseline(projectId: string, minutes: number | null) {
+  execute("UPDATE projects SET baseline_minutes=? WHERE id=?", minutes, projectId);
+  if (!queryOne("SELECT project_id FROM reports WHERE project_id=?", projectId)) return;
+  const { buildReport } = await import("./report");
+  execute("UPDATE reports SET content=? WHERE project_id=?", buildReport(projectId), projectId);
 }

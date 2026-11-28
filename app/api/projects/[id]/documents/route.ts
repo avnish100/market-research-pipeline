@@ -1,13 +1,15 @@
 import { NextResponse } from "next/server";
-import fs from "node:fs/promises";
-import path from "node:path";
-import { PDFParse } from "pdf-parse";
 import { z } from "zod";
-import { addDocument, dataRoot, projectExists } from "@/lib/db";
+import { projectExists } from "@/lib/db";
+import { IngestError, ingestPdf } from "@/lib/ingest";
 
 export const runtime = "nodejs";
 
-const metadata = z.object({ company: z.string().trim().min(2).max(100), year: z.coerce.number().int().min(1990).max(new Date().getFullYear() + 1) });
+// Year is optional: when blank it is read from the report itself (see ingestPdf).
+const metadata = z.object({
+  company: z.string().trim().min(2).max(100),
+  year: z.preprocess(v => (v === "" || v === null ? undefined : v), z.coerce.number().int().min(1990).max(new Date().getFullYear() + 1).optional()),
+});
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
@@ -20,19 +22,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (file.size > 40 * 1024 * 1024) return NextResponse.json({ error: "PDF must be smaller than 40 MB." }, { status: 413 });
 
   try {
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const parser = new PDFParse({ data: buffer });
-    const extracted = await parser.getText();
-    await parser.destroy();
-    if (extracted.text.trim().length < 200) return NextResponse.json({ error: "This PDF has no extractable text. OCR it before uploading." }, { status: 422 });
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const stored = `${crypto.randomUUID()}-${safeName}`;
-    const destination = path.join(dataRoot(), "uploads", stored);
-    await fs.writeFile(destination, buffer);
-    const document = addDocument({ projectId: id, company: parsed.data.company, year: parsed.data.year, filename: file.name, path: destination, pages: extracted.total, text: extracted.text });
+    const document = await ingestPdf({ projectId: id, buffer: Buffer.from(await file.arrayBuffer()), filename: file.name, company: parsed.data.company, year: parsed.data.year });
     return NextResponse.json({ document }, { status: 201 });
   } catch (error) {
+    if (error instanceof IngestError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error(error);
-    return NextResponse.json({ error: "The PDF could not be parsed." }, { status: 422 });
+    return NextResponse.json({ error: "The PDF could not be stored." }, { status: 500 });
   }
 }

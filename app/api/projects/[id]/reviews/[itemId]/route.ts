@@ -5,7 +5,7 @@ import { resolveWorkItem } from "@/lib/pipeline";
 
 export const runtime = "nodejs";
 
-const schema = z.object({ action: z.enum(["approve", "reject"]), selectedClaimId: z.string().optional(), note: z.string().max(1000).optional() });
+const schema = z.object({ action: z.enum(["approve", "reject"]), selectedClaimId: z.string().optional(), note: z.string().max(1000).optional(), durationSeconds: z.number().min(0).max(86400).optional() });
 
 export async function POST(request: Request, context: { params: Promise<{ id: string; itemId: string }> }) {
   const { id, itemId } = await context.params;
