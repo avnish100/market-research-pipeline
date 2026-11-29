@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { execute, queryAll, queryOne, touchProject, transaction } from "./db";
-import { extractNumericClaims, fingerprint, isNoise, similarity, splitEvidence } from "./text";
+import { extractNumericClaims, fingerprint, isNoise, normalizeText, similarity, splitEvidence } from "./text";
+import { KPIS, claimUnitFor, extractKpis, kpiForMetric } from "./kpis";
 import { parseJsonReply, resolveLlm, type LlmConfig } from "./llm";
 import type { RunRecord, Stage } from "./types";
 import { THEMES } from "./themes";
@@ -32,7 +33,7 @@ export async function runPipeline(projectId: string) {
   touchProject(projectId, { stage: "clean", progress: 28 });
   await timed(projectId, "clean", () => clean(projectId));
   touchProject(projectId, { stage: "validate", progress: 46 });
-  await timed(projectId, "validate", () => validate(projectId));
+  await timed(projectId, "validate", () => validate(projectId, documents));
   touchProject(projectId, { stage: "analyze", progress: 64 });
   await timed(projectId, "analyze", () => analyze(projectId));
   touchProject(projectId, { stage: "structure", progress: 82 });
@@ -105,14 +106,30 @@ function clean(projectId: string) {
   });
 }
 
-function validate(projectId: string) {
+/**
+ * Stores two kinds of claims: figures stated in prose, and the headline KPIs the report reads from each document's own
+ * tables (the KPI dictionary). Both carry the KPI they report, so the report's figures take part in the conflict check.
+ * A KPI is attached to the clean passage that contains it; one that sits only in a passage marked as noise is not a
+ * claim (the report still shows it, unchecked).
+ */
+function validate(projectId: string, documents: SourceDocument[]) {
   execute("DELETE FROM claims WHERE project_id=?", projectId);
   const evidence = queryAll<Evidence>(`SELECT e.id,e.document_id,e.content,e.confidence,d.company,d.year FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.project_id=? AND e.is_noise=0`, projectId);
+  const insert = (row: Evidence, claim: { metric: string; value: number; unit: string; currency: string | null; baseValue: number; kpi: string | null }, confidence: number) =>
+    execute(`INSERT INTO claims (id,project_id,evidence_id,company,metric,value,unit,year,confidence,kpi,currency,base_value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      crypto.randomUUID(), projectId, row.id, row.company, claim.metric, claim.value, claim.unit, row.year, confidence, claim.kpi, claim.currency, claim.baseValue);
   transaction(() => {
     for (const row of evidence) {
-      for (const claim of extractNumericClaims(row.content)) {
-        execute(`INSERT INTO claims (id,project_id,evidence_id,company,metric,value,unit,year,confidence) VALUES (?,?,?,?,?,?,?,?,?)`,
-          crypto.randomUUID(), projectId, row.id, row.company, claim.metric, claim.value, claim.unit, row.year, 0.78);
+      for (const claim of extractNumericClaims(row.content)) insert(row, { ...claim, kpi: kpiForMetric(claim.metric, claim.kind) }, 0.78);
+    }
+    for (const doc of documents) {
+      const passages = evidence.filter(row => row.document_id === doc.id);
+      for (const kpi of extractKpis(doc.raw_text)) {
+        const def = KPIS.find(k => k.key === kpi.key)!;
+        if (def.derived) continue;
+        const quote = normalizeText(kpi.quote), passage = passages.find(row => row.content.includes(quote));
+        if (!passage) continue;
+        insert(passage, { metric: kpi.definition, value: kpi.value, unit: claimUnitFor(def.unit), currency: kpi.currency ?? null, baseValue: kpi.value, kpi: kpi.key }, 0.9);
       }
     }
   });
@@ -120,7 +137,7 @@ function validate(projectId: string) {
 }
 
 function findConflicts(projectId: string) {
-  const claims = queryAll<Claim>("SELECT id,evidence_id,company,metric,value,unit,year FROM claims WHERE project_id=?", projectId);
+  const claims = queryAll<Claim & { kpi: string | null }>("SELECT id,evidence_id,company,metric,value,unit,year,kpi FROM claims WHERE project_id=?", projectId);
   const earlier = new Map<string, ResolvedConflict>();
   for (const row of queryAll<ResolvedConflict>("SELECT status,payload,decision,resolved_at FROM work_items WHERE project_id=? AND type='metric_conflict' AND status<>'open'", projectId)) {
     const { options, values } = JSON.parse(row.payload) as ConflictPayload;
@@ -132,6 +149,7 @@ function findConflicts(projectId: string) {
   for (let i = 0; i < claims.length; i++) for (let j = i + 1; j < claims.length; j++) {
     const a = claims[i], b = claims[j];
     if (a.company !== b.company || a.year !== b.year || a.unit !== b.unit || similarity(a.metric, b.metric) < 0.55) continue;
+    if (a.kpi && b.kpi && a.kpi !== b.kpi) continue; // Claims that report different KPIs are never the same figure.
     const delta = Math.abs(a.value - b.value) / Math.max(Math.abs(a.value), Math.abs(b.value), 1);
     const key = [a.company, a.year, a.metric.toLowerCase().slice(0, 18)].join("|");
     if (delta > 0.025 && !created.has(key)) {

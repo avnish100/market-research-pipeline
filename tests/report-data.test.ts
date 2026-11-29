@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { extractKpis, formatChange, kpiForMetric, type KpiKey } from "../lib/kpis";
 import { themeFor } from "../lib/themes";
+import type { ClaimKind } from "../lib/text";
 
 // Isolated database and no LLM, set before lib/db is imported.
 process.env.AXON_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "axon-report-"));
@@ -35,8 +36,15 @@ test("the KPI dictionary reads every keyed ground-truth figure from the sample r
 });
 
 test("maps labels to KPIs and themes, and formats changes", () => {
-  assert.deepEqual(["Group revenues", "Operating profit", "Battery-electric passenger car deliveries", "Automotive segment revenues", "Automotive EBIT margin"].map(kpiForMetric),
-    ["revenue", "ebit", "bev_deliveries", null, "operating_margin"]);
+  const labels: Array<[string, ClaimKind, string | null]> = [
+    ["Group revenues", "money", "revenue"], ["with consolidated revenues", "money", "revenue"], ["Adjusted Group EBIT", "money", "ebit"],
+    ["Operating profit", "money", "ebit"], ["Profit after tax", "money", "net_profit"], ["Automotive EBIT margin", "%", "operating_margin"],
+    ["with an adjusted return on sales", "%", "operating_margin"], ["Battery-electric passenger car deliveries", "units", "bev_deliveries"],
+    // Sub-metrics and look-alikes must not land on a headline KPI.
+    ["Revenue growth", "%", null], ["Automotive revenues", "money", null], ["Automotive segment revenues", "money", null], ["EBITDA margin", "%", null],
+    ["yielding an EBT margin", "%", null], ["Ducati motorcycle deliveries", "units", null], ["The core BMW brand achieved record deliveries", "units", null],
+  ];
+  for (const [label, kind, expected] of labels) assert.equal(kpiForMetric(label, kind), expected, label);
   assert.deepEqual(["Financials", "Demand", "electrification", "Segments", "Risks", "Something else"].map(c => themeFor(c)),
     ["Financial performance", "Consumer demand", "Electrification", "Segments", "Risks", "Other themes"]);
   assert.deepEqual([formatChange(100, 104.1, "money"), formatChange(10.1, 9.8, "%"), formatChange(null, 1, "units")], ["+4.1%", "−0.3 pp", null]);

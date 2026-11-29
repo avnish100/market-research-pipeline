@@ -119,6 +119,20 @@ test("approve all leaves conflicting figures for an explicit choice", async () =
   assert.equal(after.metrics.reviewMs, null, "untimed batch decisions must not count as zero review time");
 });
 
+test("a KPI in a passage marked as noise is not a claim, but the report still shows it", async () => {
+  const { createProject, addDocument, queryAll } = await import("../lib/db");
+  const { runPipeline } = await import("../lib/pipeline");
+  const { buildReportData } = await import("../lib/report-data");
+  const project = createProject({ name: "Noisy KPI", objective: "Check KPI figures that sit in boilerplate passages.", geography: "Europe" });
+  const filler = "Electric vehicle demand grew while battery investment supported electrification across the passenger cars segment. ".repeat(10);
+  addDocument({ projectId: project.id, company: "Noisy Motors", year: 2024, filename: "noisy.pdf", path: "noisy.pdf", pages: 4,
+    text: `${filler} Group Revenues (€ million) 152,180 and the outlook that follows contains forward-looking statements about demand. ${filler}` });
+  await runPipeline(project.id);
+  assert.deepEqual(queryAll("SELECT id FROM claims WHERE project_id=? AND kpi='revenue'", project.id), []);
+  const cell = buildReportData(project.id)!.tables[0].rows.find(r => r.kpi.key === "revenue")!.cells[2024];
+  assert.deepEqual([cell.status, cell.value], ["extracted", 152180]);
+});
+
 test("resolving an item on a project that never ran does not create a report", async () => {
   const { createProject, execute, getProject } = await import("../lib/db");
   const { resolveWorkItem } = await import("../lib/pipeline");

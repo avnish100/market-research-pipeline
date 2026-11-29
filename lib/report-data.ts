@@ -53,7 +53,8 @@ export function buildReportData(projectId: string): ReportData | null {
   const decisions = new Map<string, { status: string; chosen?: Option; note?: string }>();
   for (const item of project.workItems.filter(w => w.type === "metric_conflict" && w.status !== "open")) {
     const options = (item.payload.options || []) as Option[], decision = item.decision as Decision | null;
-    const key = options[0] && kpiForMetric(options[0].metric);
+    const unit = options[0]?.unit;
+    const key = options[0] && kpiForMetric(options[0].metric, unit === "%" ? "%" : /illion|^bn$|^mn$/.test(unit!) ? "money" : "units");
     if (!key) continue;
     decisions.set(`${options[0].company}|${options[0].year}|${key}`, { status: item.status, chosen: options.find(o => o.id === decision?.selectedClaimId), note: decision?.note });
   }

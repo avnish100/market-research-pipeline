@@ -129,6 +129,11 @@ db.exec(`
 for (const column of ["analyst TEXT", "run_metrics TEXT", "baseline_minutes REAL"]) {
   try { db.exec(`ALTER TABLE projects ADD COLUMN ${column}`); } catch { /* column already exists */ }
 }
+// Claims are rebuilt on every run, so existing rows need no backfill: kpi is the headline KPI a claim reports (or null),
+// base_value the comparable value (money in millions).
+for (const column of ["kpi TEXT", "currency TEXT", "base_value REAL"]) {
+  try { db.exec(`ALTER TABLE claims ADD COLUMN ${column}`); } catch { /* column already exists */ }
+}
 
 const json = <T>(value: string | null): T | null => (value ? JSON.parse(value) as T : null);
 type DbValue = string | number | bigint | Uint8Array | null;
