@@ -35,7 +35,30 @@ test("regenerating a plan replaces its collection tasks instead of duplicating t
   const second = Number(queryOne<{ n: number }>("SELECT COUNT(*) n FROM collection_tasks WHERE project_id=?", project.id)?.n);
   assert.ok(first > 0);
   assert.equal(second, first);
-  assert.equal(Number(queryOne<{ n: number }>("SELECT COUNT(*) n FROM research_topics WHERE project_id=?", project.id)?.n), 6);
+  assert.equal(Number(queryOne<{ n: number }>("SELECT COUNT(*) n FROM research_topics WHERE project_id=?", project.id)?.n), 7, "one topic per research theme");
+});
+
+test("plan readiness and demand come from the run and the survey", async () => {
+  const { createProject, addDocument, queryAll } = await import("../lib/db");
+  const { runPipeline } = await import("../lib/pipeline");
+  const { createSurvey, generatePlan, publishSurvey, submitSurvey } = await import("../lib/research");
+  const project = createProject({ name: "Planner data", objective: "Rank topics by demand and evidence.", geography: "Europe" });
+  const withoutRisk = common.replaceAll("Supply chain risk and regulation created uncertainty and potential impairment.", "");
+  addDocument({ projectId: project.id, company: "Alpha Motors", year: 2024, filename: "a.pdf", path: "a.pdf", pages: 10, text: common });
+  addDocument({ projectId: project.id, company: "Beta Auto", year: 2024, filename: "b.pdf", path: "b.pdf", pages: 10, text: withoutRisk.replaceAll("153.2", "140.1") });
+  await runPipeline(project.id);
+  const survey = createSurvey(project.id, { title: "Topic priorities", questions: [{ type: "multiple", label: "Which topics matter?", options: ["Risks", "Financial performance"] }] });
+  const token = publishSurvey(project.id, survey.id), question = survey.questions![0];
+  submitSurvey(token, { [question.id]: ["Risks", "Financial performance"] });
+  submitSurvey(token, { [question.id]: ["Risks"] });
+
+  generatePlan(project.id);
+  const topics = new Map(queryAll<{ name: string; demand: number; readiness: number }>("SELECT name,demand,readiness FROM research_topics WHERE project_id=?", project.id).map(t => [t.name, t]));
+  assert.deepEqual([topics.get("Risks")!.readiness, topics.get("Financial performance")!.readiness], [50, 100]);
+  assert.deepEqual([topics.get("Risks")!.demand, topics.get("Financial performance")!.demand, topics.get("Electrification")!.demand], [100, 50, 0]);
+  const tasks = queryAll<{ title: string }>("SELECT title FROM collection_tasks WHERE project_id=?", project.id).map(t => t.title);
+  assert.ok(tasks.includes("Collect Risks evidence for Beta Auto"), tasks.join("; "));
+  assert.ok(!tasks.some(t => t.startsWith("Collect Financial performance")), "a fully covered theme needs no collection task");
 });
 
 const common = [
