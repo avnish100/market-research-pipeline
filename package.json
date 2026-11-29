@@ -9,10 +9,15 @@
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "samples:generate": "node --import tsx scripts/generate-samples.ts",
     "seed:demo": "node --import tsx scripts/seed-demo.ts",
-    "test":"node --test --import tsx tests/**/*.test.ts"
+    "test": "node --test --import tsx tests/**/*.test.ts",
+    "worker": "node --import tsx scripts/worker.ts",
+    "dev:all": "node --import tsx scripts/dev-all.ts"
   },
   "dependencies": {
     "next": "16.4.6",
+    "cheerio": "1.1.2",
+    "read-excel-file": "9.3.20",
+    "lucide-react": "0.468.0",
     "openai": "6.9.1",
     "pdf-parse": "2.4.5",
     "react": "19.2.0",

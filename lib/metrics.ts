@@ -39,6 +39,7 @@ export function buildMetrics(input: {
     traceableInsights: insights.filter(x => x.evidence_ids.length && x.evidence_ids.every(id => input.evidenceIds.has(id))).length,
     analystKind: run?.analyst ?? null, analyst: input.analyst,
     droppedInsights: run?.droppedInsights ?? null, removedCitations: run?.removedCitations ?? null,
+    events: run?.events ?? [],
     baselineMinutes, savedMs,
   };
 }

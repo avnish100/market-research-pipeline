@@ -1,16 +1,33 @@
 # Axon Research OS
 
-A full-stack proof of concept for human-in-the-loop automotive market research. It ingests annual-report PDFs, extracts and cleans evidence, validates numeric claims, identifies conflicts for review, produces cross-company analysis, and generates a source-linked Markdown report.
+A local-first research operations application with human-in-the-loop controls. It turns research demand into a plan, collects files and public webpages, validates evidence, runs traceable analysis, routes exceptions to reviewers, publishes versioned reports, and monitors sources for change. Automotive annual reports remain the bundled proof-of-concept dataset, but the workspace and planning model are general-purpose.
 
 ## Run locally
 
 ```bash
 cp .env.example .env.local
 npm install
-npm run dev
+npm run dev:all
 ```
 
 Open http://localhost:3000.
+
+`dev:all` starts both the website and the durable background worker used by Living Updates. Use `npm run dev` when you only need the interactive website, or `npm run worker` to run the worker separately.
+
+## Research workspaces
+
+| Workspace | What it does |
+|---|---|
+| Overview | Runs the extraction, cleaning, validation, analysis, review and delivery pipeline with live operational events |
+| Survey Intelligence | Builds multi-question surveys, publishes anonymous response links, and imports CSV/XLSX responses |
+| Research Planner | Creates demand topics, readiness scores, evidence requirements and acceptance-tested collection tasks |
+| Evidence Hub | Versions PDF, CSV, XLSX, TXT and public-web evidence, with classification and human approval |
+| Insight Discovery | Presents evidence-backed findings and coverage gaps |
+| Report Studio | Edits and previews Markdown, blocks publication on open reviews, and creates immutable snapshots |
+| Living Updates | Schedules URL checks; changed sources become new versions and human review items |
+| Governance & Audit | Shows review decisions, agent activity, publication records and other auditable events |
+
+The control model is deliberate: agents may draft, extract, compare and recommend, but they never approve their own work. Material conflicts, changed sources and publication gates stay with a person. **Approve all** is available in the Overview review queue for a deliberate batch decision.
 
 ### Optional LLM analysis (OpenAI or Gemini)
 
@@ -52,10 +69,25 @@ The run page records how long each stage took, how long review windows were open
 
 ## Workflow
 
-1. Create a research project.
-2. Upload two or more automotive annual reports as PDF files.
-3. Start the pipeline.
-4. Review conflicting or low-confidence work items.
-5. Generate and download the report.
+1. Define the research objective and, optionally, collect demand through a survey.
+2. Generate a research plan and inspect missing evidence requirements.
+3. Add annual-report PDFs, tabular research files, text files or public URLs.
+4. Approve sources, then run the evidence and analysis pipeline.
+5. Review conflicting, low-confidence or newly changed work items—or use **Approve all** for a conscious batch decision.
+6. Edit the Markdown in Report Studio, publish a snapshot, and export Markdown or the print-ready visual report.
+7. Add URL monitors to keep the evidence base current.
 
-All local state lives in `data/`. The database uses Node's built-in SQLite driver; uploads remain on disk and are never sent anywhere unless LLM analysis is enabled. When it is enabled, selected passages go to OpenAI or Google, depending on the provider.
+### Pipeline workers
+
+| Stage | Worker | Type | What it produces |
+|---|---|---|---|
+| Collect | Ingestion worker | Deterministic | Page-aware evidence passages extracted from PDFs |
+| Clean | Evidence cleaner | Deterministic | Normalized, deduplicated evidence without common boilerplate |
+| Validate | Claims validator | Deterministic | Standardized KPI claims and conflict review items |
+| Analyse | Market analyst | LLM with deterministic fallback | Evidence-linked findings across financials, electrification, segments, demand, risks and opportunities |
+| Review | Review coordinator | Human checkpoint | Approved, rejected or selected values with an audit rationale |
+| Deliver | Report composer | Deterministic | Visual and Markdown reports with sources, caveats and review history |
+
+The pipeline orchestrator runs the workers in sequence, records their timings, tries configured backup analysis models when necessary, and pauses at the review stage whenever material exceptions remain. Only the market analyst can send selected evidence passages to an external model; every other stage runs locally.
+
+All local state lives in `data/`. The database uses Node's built-in SQLite driver; uploads remain on disk and are never sent anywhere unless LLM analysis is enabled. When it is enabled, selected passages go to OpenAI or Google, depending on the provider. URL ingestion blocks loopback, private and link-local addresses, follows at most three validated redirects, and limits fetched content to 5 MB.

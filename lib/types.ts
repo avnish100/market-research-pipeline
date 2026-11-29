@@ -51,6 +51,7 @@ export type Insight = {
 /** What the pipeline records while it runs (stored as JSON in projects.run_metrics). */
 export type RunRecord = {
   stages: Partial<Record<Stage, { startedAt: string; endedAt?: string }>>;
+  events?: Array<{ id: string; at: string; stage: Stage; kind: "start" | "progress" | "success" | "warning" | "human"; message: string }>;
   analyst?: "llm" | "offline";
   droppedInsights?: number;
   removedCitations?: number;
@@ -66,6 +67,7 @@ export type RunMetrics = {
   insights: number; traceableInsights: number;
   analystKind: "llm" | "offline" | null; analyst: string | null;
   droppedInsights: number | null; removedCitations: number | null;
+  events: NonNullable<RunRecord["events"]>;
   baselineMinutes: number | null; savedMs: number | null;
 };
 
@@ -75,5 +77,5 @@ export type ProjectDetail = Project & {
   workItems: WorkItem[];
   insights: Insight[];
   report: { content: string; created_at: string } | null;
-  stats: { evidence: number; cleanEvidence: number; numericClaims: number; openReviews: number };
+  stats: { evidence: number; cleanEvidence: number; numericClaims: number; openReviews: number; surveys: number; topics: number; sources: number; publications: number; monitors: number };
 };

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createProject, listProjects } from "@/lib/db";
+import { audit } from "@/lib/research";
 
 export const runtime = "nodejs";
 
@@ -17,5 +18,5 @@ export async function GET() {
 export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json());
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message }, { status: 400 });
-  return NextResponse.json({ project: createProject(parsed.data) }, { status: 201 });
+  const project=createProject(parsed.data); audit(project.id,"project.created","project",project.id); return NextResponse.json({ project }, { status: 201 });
 }

@@ -51,6 +51,78 @@ db.exec(`
     project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
     content TEXT NOT NULL, created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS sources (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, title TEXT NOT NULL, uri TEXT, company TEXT, status TEXT NOT NULL DEFAULT 'pending',
+    classification TEXT NOT NULL DEFAULT 'public', license TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS source_versions (
+    id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL, checksum TEXT NOT NULL, content TEXT NOT NULL, metadata TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL, UNIQUE(source_id,version)
+  );
+  CREATE TABLE IF NOT EXISTS surveys (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft',
+    token TEXT UNIQUE, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS survey_questions (
+    id TEXT PRIMARY KEY, survey_id TEXT NOT NULL REFERENCES surveys(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL, type TEXT NOT NULL, label TEXT NOT NULL, required INTEGER NOT NULL DEFAULT 0,
+    options TEXT NOT NULL DEFAULT '[]'
+  );
+  CREATE TABLE IF NOT EXISTS survey_responses (
+    id TEXT PRIMARY KEY, survey_id TEXT NOT NULL REFERENCES surveys(id) ON DELETE CASCADE,
+    answers TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'public', submitted_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS research_topics (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL, demand REAL NOT NULL DEFAULT 0, readiness REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'draft', recommendation TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS research_requirements (
+    id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES research_topics(id) ON DELETE CASCADE,
+    code TEXT NOT NULL, label TEXT NOT NULL, description TEXT NOT NULL, essential INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'missing', evidence_ids TEXT NOT NULL DEFAULT '[]'
+  );
+  CREATE TABLE IF NOT EXISTS collection_tasks (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    requirement_id TEXT REFERENCES research_requirements(id) ON DELETE SET NULL,
+    title TEXT NOT NULL, deliverable TEXT NOT NULL, acceptance_test TEXT NOT NULL,
+    owner TEXT NOT NULL DEFAULT 'Research analyst', priority TEXT NOT NULL DEFAULT 'medium', status TEXT NOT NULL DEFAULT 'not_started'
+  );
+  CREATE TABLE IF NOT EXISTS monitors (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    cadence_minutes INTEGER NOT NULL DEFAULT 1440, enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at TEXT NOT NULL, last_run_at TEXT, last_status TEXT, created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    type TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0, available_at TEXT NOT NULL, locked_at TEXT, heartbeat_at TEXT,
+    error TEXT, created_at TEXT NOT NULL, completed_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS job_events (
+    id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    level TEXT NOT NULL, message TEXT NOT NULL, data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    actor TEXT NOT NULL, action TEXT NOT NULL, object_type TEXT NOT NULL, object_id TEXT,
+    reason TEXT, data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS report_drafts (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    content TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS publication_snapshots (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(project_id,version)
+  );
+  CREATE INDEX IF NOT EXISTS idx_sources_project ON sources(project_id);
+  CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status,available_at);
+  CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_events(project_id,created_at);
 `);
 
 // Added after the first release; CREATE TABLE IF NOT EXISTS does not alter an existing database.
@@ -93,6 +165,11 @@ export function getProject(id: string): ProjectDetail | null {
     cleanEvidence: Number(get<{ n: number }>("SELECT COUNT(*) n FROM evidence WHERE project_id=? AND is_noise=0", id)?.n || 0),
     numericClaims: Number(get<{ n: number }>("SELECT COUNT(*) n FROM claims WHERE project_id=?", id)?.n || 0),
     openReviews: Number(get<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", id)?.n || 0),
+    surveys: Number(get<{ n: number }>("SELECT COUNT(*) n FROM surveys WHERE project_id=?", id)?.n || 0),
+    topics: Number(get<{ n: number }>("SELECT COUNT(*) n FROM research_topics WHERE project_id=?", id)?.n || 0),
+    sources: Number(get<{ n: number }>("SELECT COUNT(*) n FROM (SELECT id FROM documents WHERE project_id=? UNION SELECT id FROM sources WHERE project_id=?)", id, id)?.n || 0),
+    publications: Number(get<{ n: number }>("SELECT COUNT(*) n FROM publication_snapshots WHERE project_id=?", id)?.n || 0),
+    monitors: Number(get<{ n: number }>("SELECT COUNT(*) n FROM monitors WHERE project_id=? AND enabled=1", id)?.n || 0),
   };
   const run = json<RunRecord>(get<{ run_metrics: string | null }>("SELECT run_metrics FROM projects WHERE id=?", id)?.run_metrics ?? null);
   const metrics = buildMetrics({ run, baselineMinutes: project.baseline_minutes ?? null, analyst: project.analyst ?? null, documents: documents.length, passages: stats.cleanEvidence, claims: stats.numericClaims, workItems, insights,

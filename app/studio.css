@@ -1,0 +1,2 @@
+.studio-toolbar{display:flex;gap:7px;align-items:center;margin-bottom:14px}.studio-toolbar>span{flex:1}.markdown-editor{display:block;width:100%;min-height:800px;border:0;padding:30px;font:11px/1.65 ui-monospace,SFMono-Regular,monospace;color:#263d5f;resize:vertical}
+.import-button{position:relative;overflow:hidden}.import-button input{position:absolute;inset:0;opacity:0;cursor:pointer}

@@ -67,3 +67,28 @@ test("reviewer-selected value for a metric conflict flows into the report", asyn
   assert.match(report, /selected 98\.7 billion · Restated figure/);
   assert.equal((result.workItems.find(x => x.id === conflict.id)!.decision as { selectedClaimId?: string }).selectedClaimId, chosen.id);
 });
+
+test("approve all resolves the queue and finalizes the report", async () => {
+  const { createProject, addDocument, getProject } = await import("../lib/db");
+  const { runPipeline, approveAllWorkItems } = await import("../lib/pipeline");
+  const project = createProject({ name: "Batch review test", objective: "Verify batch approval of human review checkpoints.", geography: "Europe" });
+  const text = [
+    "Revenue reached EUR 80.2 billion and adjusted margin was 9.4%.",
+    "Electric vehicle demand grew while battery investment supported electrification.",
+    "Market share and vehicle deliveries strengthened the competitive position.",
+    "The passenger cars segment improved profit and free cash flow.",
+    "Customer orders remained stable despite affordability pressure.",
+    "Supply chain regulation created uncertainty while software launches created growth opportunities.",
+  ].join(" ").repeat(8);
+  addDocument({ projectId: project.id, company: "Solo Motors", year: 2024, filename: "solo.pdf", path: "solo.pdf", pages: 60, text });
+  await runPipeline(project.id);
+  const before = getProject(project.id)!;
+  assert.ok(before.stats.openReviews > 0);
+  const approved = await approveAllWorkItems(project.id);
+  const after = getProject(project.id)!;
+  assert.equal(approved, before.stats.openReviews);
+  assert.equal(after.stats.openReviews, 0);
+  assert.equal(after.status, "complete");
+  assert.ok(after.workItems.every(item => item.status === "approved"));
+  assert.ok(after.workItems.every(item => (item.decision as { batch?: boolean } | null)?.batch === true));
+});

@@ -25,7 +25,7 @@ export async function runPipeline(projectId: string) {
   execute("DELETE FROM insights WHERE project_id=?", projectId);
   execute("DELETE FROM reports WHERE project_id=?", projectId);
   setAnalyst(projectId, null);
-  execute("UPDATE projects SET run_metrics=? WHERE id=?", JSON.stringify({ stages: {} } satisfies RunRecord), projectId);
+  execute("UPDATE projects SET run_metrics=? WHERE id=?", JSON.stringify({ stages: {}, events: [{ id: crypto.randomUUID(), at: new Date().toISOString(), stage: "collect", kind: "progress", message: `Orchestrator queued 6 workers for ${documents.length} document${documents.length === 1 ? "" : "s"}.` }] } satisfies RunRecord), projectId);
 
   touchProject(projectId, { status: "running", stage: "collect", progress: 10 });
   await timed(projectId, "collect", () => collect(projectId, documents));
@@ -39,7 +39,10 @@ export async function runPipeline(projectId: string) {
   await timed(projectId, "structure", () => createCoverageReview(projectId, documents));
 
   const open = queryOne<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", projectId)?.n || 0;
-  if (open > 0) touchProject(projectId, { status: "review", stage: "structure", progress: 88 });
+  if (open > 0) {
+    addEvent(projectId, "structure", "human", `Pipeline paused for ${open} human decision${open === 1 ? "" : "s"}.`);
+    touchProject(projectId, { status: "review", stage: "structure", progress: 88 });
+  }
   else await finalizeProject(projectId);
 }
 
@@ -50,12 +53,30 @@ function updateRun(projectId: string, change: (run: RunRecord) => void) {
   execute("UPDATE projects SET run_metrics=? WHERE id=?", JSON.stringify(run), projectId);
 }
 
+function addEvent(projectId: string, stage: Stage, kind: NonNullable<RunRecord["events"]>[number]["kind"], message: string) {
+  updateRun(projectId, run => {
+    run.events = [...(run.events ?? []), { id: crypto.randomUUID(), at: new Date().toISOString(), stage, kind, message }].slice(-40);
+  });
+}
+
+function stageMessage(projectId: string, stage: Stage, complete: boolean) {
+  if (!complete) return ({ collect: "Opening PDFs and preserving page provenance.", clean: "Normalizing extracted text and scoring duplicate or boilerplate passages.", validate: "Extracting KPIs, normalizing units and comparing repeated values.", analyze: "Ranking evidence by research theme and preparing the analyst context.", structure: "Checking coverage and assembling the human review queue.", deliver: "Composing validated figures, insights, caveats and audit history." } as Record<Stage, string>)[stage];
+  if (stage === "collect") return `Created ${queryOne<{ n: number }>("SELECT COUNT(*) n FROM evidence WHERE project_id=?", projectId)?.n || 0} source-linked evidence passages.`;
+  if (stage === "clean") return `Retained ${queryOne<{ n: number }>("SELECT COUNT(*) n FROM evidence WHERE project_id=? AND is_noise=0", projectId)?.n || 0} passages after noise filtering.`;
+  if (stage === "validate") return `Validated ${queryOne<{ n: number }>("SELECT COUNT(*) n FROM claims WHERE project_id=?", projectId)?.n || 0} numeric claims and created exception checks.`;
+  if (stage === "analyze") return `Accepted ${queryOne<{ n: number }>("SELECT COUNT(*) n FROM insights WHERE project_id=?", projectId)?.n || 0} evidence-backed insights.`;
+  if (stage === "structure") return "Coverage checks complete; review work items are ready.";
+  return "Report package assembled with sources and methodology record.";
+}
+
 /** Runs one stage and records when it started and ended; a stage that throws keeps only its start. */
 async function timed(projectId: string, stage: Stage, work: () => void | Promise<void>) {
   const startedAt = new Date().toISOString();
   updateRun(projectId, run => { run.stages[stage] = { startedAt }; });
+  addEvent(projectId, stage, "start", stageMessage(projectId, stage, false));
   await work();
   updateRun(projectId, run => { run.stages[stage] = { startedAt, endedAt: new Date().toISOString() }; });
+  addEvent(projectId, stage, "success", stageMessage(projectId, stage, true));
 }
 
 function collect(projectId: string, documents: SourceDocument[]) {
@@ -160,18 +181,22 @@ async function analyze(projectId: string) {
   if (llm) {
     for (const model of [llm.model, ...llm.fallbackModels]) {
       try {
+        addEvent(projectId, "analyze", "progress", `Trying ${llm.provider === "gemini" ? "Gemini" : "OpenAI"} model ${model} with curated evidence only.`);
         await llmAnalyze(projectId, selected, llm, model, counts);
         updateRun(projectId, run => Object.assign(run, { analyst: "llm", ...counts }));
         setAnalyst(projectId, `${llm.provider === "gemini" ? "Gemini" : "OpenAI"} (${model})${failures.length ? ` after ${failures.join(", ")}` : ""}`);
+        addEvent(projectId, "analyze", "success", `${model} returned usable insights; evidence IDs and citations passed validation.`);
         return;
       } catch (error) {
         failures.push(`${model} ${describeFailure(error)}`);
+        addEvent(projectId, "analyze", "warning", `${model} ${describeFailure(error)}; moving to the next configured analyst.`);
         console.error(`LLM analysis failed (${llm.provider}, ${model})`, error);
       }
     }
     console.error("No LLM model succeeded; using deterministic analyst");
   }
   deterministicAnalyze(projectId, selected);
+  addEvent(projectId, "analyze", "progress", `Using the offline extractive analyst${llm ? " after external models were unavailable" : " because no LLM is configured"}.`);
   // Keep the counts if a model answered but nothing it returned was usable.
   updateRun(projectId, run => Object.assign(run, { analyst: "offline" }, counts.droppedInsights || counts.removedCitations ? counts : {}));
   setAnalyst(projectId, `Offline analyst (${llm ? `LLM unavailable: ${failures.join(", ")}` : "no LLM configured"})`);
@@ -250,8 +275,27 @@ export async function resolveWorkItem(projectId: string, itemId: string, decisio
     if (!options.some(option => option.id === decision.selectedClaimId)) throw new Error("Select one of the conflicting values before approving.");
   } else delete recorded.selectedClaimId;
   execute("UPDATE work_items SET status=?,decision=?,resolved_at=? WHERE id=?", decision.action === "approve" ? "approved" : "rejected", JSON.stringify(recorded), new Date().toISOString(), itemId);
+  addEvent(projectId, "structure", "human", `Reviewer ${decision.action === "approve" ? "approved" : "rejected"} one work item${decision.note ? " with a recorded rationale" : ""}.`);
   const remaining = queryOne<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", projectId)?.n || 0;
   if (remaining === 0) await finalizeProject(projectId);
+}
+
+/** Approves every open checkpoint in one transaction and records that it was a batch decision. */
+export async function approveAllWorkItems(projectId: string, note = "Approved all open items from the review queue") {
+  const items = queryAll<{ id: string; type: string; payload: string }>("SELECT id,type,payload FROM work_items WHERE project_id=? AND status='open'", projectId);
+  if (!items.length) throw new Error("There are no open review items.");
+  const resolvedAt = new Date().toISOString();
+  transaction(() => {
+    for (const item of items) {
+      const options = item.type === "metric_conflict" ? (JSON.parse(item.payload) as ConflictPayload).options || [] : [];
+      const decision: Record<string, unknown> = { action: "approve", note, durationSeconds: 0, batch: true };
+      if (options[0]?.id) decision.selectedClaimId = options[0].id;
+      execute("UPDATE work_items SET status='approved',decision=?,resolved_at=? WHERE id=?", JSON.stringify(decision), resolvedAt, item.id);
+    }
+  });
+  addEvent(projectId, "structure", "human", `Reviewer approved all ${items.length} open work items in one batch.`);
+  await finalizeProject(projectId);
+  return items.length;
 }
 
 export async function finalizeProject(projectId: string) {

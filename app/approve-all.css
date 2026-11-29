@@ -1,0 +1,18 @@
+.review-tools {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.approve-all {
+  border: 1px solid #bbd2c4;
+  background: #eef7f1;
+  color: #2f664d;
+  border-radius: 5px;
+  padding: 6px 9px;
+  font: 700 9px inherit;
+  cursor: pointer;
+}
+
+.approve-all:hover { background: #dfeee4; }
+.approve-all:disabled { opacity: .45; cursor: not-allowed; }
