@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 import { load } from "cheerio";
-import { execute, queryAll, queryOne, transaction } from "./db";
+import { execute, getProject, queryAll, queryOne, transaction } from "./db";
 
 export type SourceRecord = { id: string; project_id: string; kind: string; title: string; uri: string | null; company: string | null; status: string; classification: string; license: string | null; created_at: string; updated_at: string; version?: number; version_created_at?: string };
 export type SurveyRecord = { id: string; project_id: string; title: string; description: string; status: string; token: string | null; created_at: string; updated_at: string; questions?: SurveyQuestion[]; response_count?: number };
@@ -179,4 +179,34 @@ export function createMonitor(projectId: string, sourceId: string, cadenceMinute
 
 export function enqueue(type: string, projectId: string | null, payload: Record<string,unknown> = {}, availableAt = now()) {
   const id = crypto.randomUUID(); execute("INSERT INTO jobs (id,project_id,type,payload,status,available_at,created_at) VALUES (?,?,?,?,'queued',?,?)", id, projectId, type, JSON.stringify(payload), availableAt, now()); return id;
+}
+
+/** Thrown when publication is not allowed yet; the API answers 409. */
+export class PublicationBlockedError extends Error {}
+
+/**
+ * The text Report Studio should show: the analyst's saved draft, unless the pipeline regenerated the report after it
+ * was saved. Then the new report wins and `outdatedDraft` says the draft was set aside.
+ */
+export function currentDraft(projectId: string): { content: string; outdatedDraft: boolean } | null {
+  const draft = queryOne<{ content: string; updated_at: string }>("SELECT content,updated_at FROM report_drafts WHERE project_id=?", projectId);
+  const report = queryOne<{ content: string; created_at: string }>("SELECT content,created_at FROM reports WHERE project_id=?", projectId);
+  if (draft && (!report || draft.updated_at >= report.created_at)) return { content: draft.content, outdatedDraft: false };
+  return report ? { content: report.content, outdatedDraft: Boolean(draft) } : null;
+}
+
+export function saveDraft(projectId: string, content: string): void {
+  execute("INSERT INTO report_drafts (project_id,content,updated_at) VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at", projectId, content, now());
+  audit(projectId, "report.draft_saved", "report", projectId);
+}
+
+/** Stores an immutable snapshot and returns its version. Only a delivered, fully reviewed, up-to-date report can be published. */
+export function publishSnapshot(projectId: string, content: string): number {
+  const project = getProject(projectId);
+  if (!project || project.status !== "complete" || project.stats.openReviews > 0) throw new PublicationBlockedError("Run the pipeline and resolve every review item before publishing.");
+  if (project.stale) throw new PublicationBlockedError("Sources were added after this report was generated. Rerun the pipeline before publishing.");
+  const version = Number(queryOne<{ n: number }>("SELECT COALESCE(MAX(version),0)+1 n FROM publication_snapshots WHERE project_id=?", projectId)?.n || 1);
+  execute("INSERT INTO publication_snapshots (id,project_id,version,content,created_at) VALUES (?,?,?,?,?)", crypto.randomUUID(), projectId, version, content, now());
+  audit(projectId, "report.published", "publication", null, `Snapshot v${version}`);
+  return version;
 }

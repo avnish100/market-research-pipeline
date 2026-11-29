@@ -106,4 +106,12 @@ test("report data marks reviewer-validated and excluded figures and explains com
   const revenue = buildReportData(second.id)!.tables[0].rows.find(r => r.kpi.key === "revenue")!.cells[2024];
   assert.deepEqual([revenue.value, revenue.tableValue], [134600, 152180]);
   assert.match(buildReportData(second.id)!.caveats.join(" "), /BMW revenue 2024 \(chosen €134,600m; the report's own KPI table shows €152,180m\)/);
+
+  // A source added after delivery makes the report stale: it no longer reads as human-validated.
+  const { addDocument } = await import("../lib/db");
+  assert.equal(getProject(project.id)!.stale, false);
+  await new Promise(resolve => setTimeout(resolve, 5)); // ISO timestamps must differ from the report's.
+  addDocument({ projectId: project.id, company: "BMW", year: 2025, filename: "late.pdf", path: "late.pdf", pages: 1, text: "Late addendum. ".repeat(20) });
+  assert.equal(getProject(project.id)!.stale, true);
+  assert.deepEqual([buildReportData(project.id)!.stale, buildReportData(project.id)!.humanValidated], [true, false]);
 });

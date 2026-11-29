@@ -16,7 +16,7 @@ export type KpiCard = { company: string; year: number; currency?: string; figure
 export type Bar = { company: string; value: number | null; note?: string };
 export type ReportData = {
   project: Pick<ProjectDetail, "id" | "name" | "objective" | "geography" | "status" | "analyst">;
-  generatedAt: string; humanValidated: boolean; openReviews: number;
+  generatedAt: string; humanValidated: boolean; stale: boolean; openReviews: number;
   years: number[]; companies: string[];
   tables: CompanyTable[]; cards: KpiCard[];
   charts: { growth: Bar[]; bevShare: Array<{ company: string; values: Record<number, number | null> }>; from: number; to: number } | null;
@@ -124,7 +124,8 @@ export function buildReportData(projectId: string): ReportData | null {
   return {
     project: { id: project.id, name: project.name, objective: project.objective, geography: project.geography, status: project.status, analyst: project.analyst },
     generatedAt: project.report?.created_at || project.updated_at,
-    humanValidated: project.status === "complete" && project.stats.openReviews === 0,
+    humanValidated: project.status === "complete" && project.stats.openReviews === 0 && !project.stale,
+    stale: project.stale,
     openReviews: project.stats.openReviews,
     years, companies, tables, cards, charts, themes, review,
     caveats: caveats(docs, tables, themes),

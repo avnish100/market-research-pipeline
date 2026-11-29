@@ -174,7 +174,9 @@ export function getProject(id: string): ProjectDetail | null {
   const run = json<RunRecord>(get<{ run_metrics: string | null }>("SELECT run_metrics FROM projects WHERE id=?", id)?.run_metrics ?? null);
   const metrics = buildMetrics({ run, baselineMinutes: project.baseline_minutes ?? null, analyst: project.analyst ?? null, documents: documents.length, passages: stats.cleanEvidence, claims: stats.numericClaims, workItems, insights,
     evidenceIds: new Set(all<{ id: string }>("SELECT id FROM evidence WHERE project_id=?", id).map(x => x.id)) });
-  return { ...project, documents, workItems, insights, report, stats, metrics };
+  // A report is stale when a source was added after it was generated: it has not seen that source yet.
+  const stale = Boolean(report && documents.some(doc => doc.created_at > report.created_at));
+  return { ...project, documents, workItems, insights, report, stale, stats, metrics };
 }
 
 export function addDocument(row: { projectId: string; company: string; year: number; filename: string; path: string; pages: number; text: string }): Document {

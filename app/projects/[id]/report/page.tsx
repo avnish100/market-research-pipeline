@@ -39,11 +39,12 @@ export default async function ReportPage({ params }: Props) {
         <span>Generated {new Date(data.generatedAt).toLocaleDateString("en-GB", { dateStyle: "long" })}</span>
         <span>{data.companies.length} companies · {data.tables.length ? `${span}` : ""}</span>
         <span>Insights: {project.analyst || "—"}</span>
-        {data.humanValidated ? <b className="rp-badge ok">✓ Human-validated</b> : <b className="rp-badge draft">Draft · {data.openReviews} review item{data.openReviews === 1 ? "" : "s"} open</b>}
+        {data.humanValidated ? <b className="rp-badge ok">✓ Human-validated</b> : data.stale ? <b className="rp-badge draft">Out of date · rerun needed</b> : <b className="rp-badge draft">Draft · {data.openReviews} review item{data.openReviews === 1 ? "" : "s"} open</b>}
       </div>
     </header>
 
-    {!data.humanValidated && <div className="rp-banner">This report is a draft. Figures with open review items are not final until a reviewer resolves them in the workspace.</div>}
+    {data.stale ? <div className="rp-banner">Sources were added after this report was generated. Rerun the pipeline to include them.</div>
+      : !data.humanValidated && <div className="rp-banner">This report is a draft. Figures with open review items are not final until a reviewer resolves them in the workspace.</div>}
 
     <section className="rp-cards rp-block">
       {data.cards.map(card => <article key={card.company}>

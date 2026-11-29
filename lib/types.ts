@@ -77,5 +77,7 @@ export type ProjectDetail = Project & {
   workItems: WorkItem[];
   insights: Insight[];
   report: { content: string; created_at: string } | null;
+  /** True when a document was added after the report was generated, so the report does not include it. */
+  stale: boolean;
   stats: { evidence: number; cleanEvidence: number; numericClaims: number; openReviews: number; surveys: number; topics: number; sources: number; publications: number; monitors: number };
 };
