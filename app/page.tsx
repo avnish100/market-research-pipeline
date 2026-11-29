@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { Project, ProjectDetail, WorkItem } from "@/lib/types";
-import { resolutionText } from "@/lib/review-text";
+import { resolutionText, STALE_NOTICE } from "@/lib/review-text";
 import RunMetricsCard from "./run-metrics";
 import WorkflowRail from "./components/workflow-rail";
 
@@ -117,7 +117,7 @@ export default function Home() {
       {project&&<WorkflowRail active="/" projectId={project.id} counts={{surveys:project.stats.surveys,topics:project.stats.topics,sources:project.stats.sources,claims:project.stats.numericClaims,insights:project.insights.length,openReviews:project.stats.openReviews,published:project.stats.publications,monitors:project.stats.monitors}}/>}
       <div className="content">
         {error && <div className="error"><span>!</span>{error}<button onClick={() => setError("")}>×</button></div>}
-        {project?.stale && <div className="error"><span>!</span>Sources were added after the last pipeline run, so they are not in this report yet. Rerun the pipeline to include them.</div>}
+        {project?.stale && <div className="error"><span>!</span>{STALE_NOTICE}</div>}
         {project ? <>
           <div className="overview-intro"><div><div className="eyebrow">YOUR RESEARCH, IN PERSPECTIVE</div><h1>Research overview</h1><p>From market demand to trusted insights. Connected, reviewable and ready to refresh.</p></div>{project.report?<a className="ghost" href={`/studio?project=${project.id}`}>Continue in Report Studio →</a>:<button className="ghost" onClick={()=>setShowUpload(true)}>Continue research →</button>}</div>
           <section className="active-project-card"><div className="active-project-copy"><div className="eyebrow">ACTIVE RESEARCH PROJECT · {project.id.slice(0,8).toUpperCase()}</div><h2>{project.name}</h2><p>{project.objective}</p><div className="project-tags"><span>{project.geography}</span><span>{new Set(project.documents.map(x=>x.company)).size||"No"} companies</span><span>{project.documents.length} source documents</span></div></div><div className="status"><span className={`status-${project.status}`}>{project.status}</span><strong>{project.progress}%</strong><i><em style={{ width: `${project.progress}%` }} /></i><small>Research progress · updated {new Date(project.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small></div></section>

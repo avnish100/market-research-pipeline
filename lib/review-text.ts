@@ -39,3 +39,9 @@ export function resolutionText(item: Pick<WorkItem, "status" | "payload" | "deci
     decision?.carriedOver ? "Carried over from an earlier review" : "",
   ].filter(Boolean).join(" · ") || "Decision recorded";
 }
+
+/** Shown wherever a report is displayed or exported while a source added after the last run is still unprocessed. */
+export const STALE_NOTICE = "Sources were added after the last pipeline run, so they are not in this report yet. Rerun the pipeline to include them.";
+
+/** Markdown leaves the app as a file, so an out-of-date export carries its own warning at the top. */
+export const withStaleNotice = (markdown: string, stale: boolean): string => stale ? `> **Out of date:** ${STALE_NOTICE}\n\n${markdown}` : markdown;

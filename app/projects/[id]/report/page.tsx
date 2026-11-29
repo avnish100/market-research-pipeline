@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { formatKpi } from "@/lib/kpis";
 import { formatDuration } from "@/lib/metrics";
 import { buildReportData, type Bar, type KpiCell, type SourceRef } from "@/lib/report-data";
+import { STALE_NOTICE } from "@/lib/review-text";
 import PrintButton from "./print-button";
 
 type Props = { params: Promise<{ id: string }> };
@@ -43,7 +44,7 @@ export default async function ReportPage({ params }: Props) {
       </div>
     </header>
 
-    {data.stale ? <div className="rp-banner">Sources were added after the last pipeline run, so they are not in this report yet. Rerun the pipeline to include them.</div>
+    {data.stale ? <div className="rp-banner">{STALE_NOTICE}</div>
       : !data.humanValidated && <div className="rp-banner">This report is a draft. Figures with open review items are not final until a reviewer resolves them in the workspace.</div>}
 
     <section className="rp-cards rp-block">

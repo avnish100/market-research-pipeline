@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { projectExists } from "@/lib/db";
+import { getProject, projectExists } from "@/lib/db";
+import { withStaleNotice } from "@/lib/review-text";
 import { currentDraft, publishSnapshot, PublicationBlockedError, saveDraft } from "@/lib/research";
 
 const schema = z.object({ projectId: z.string().uuid(), content: z.string().min(20).max(500000), publish: z.boolean().optional() });
@@ -10,7 +11,7 @@ export async function GET(request: Request) {
   if (!z.string().uuid().safeParse(projectId).success) return NextResponse.json({ error: "Project is required." }, { status: 400 });
   const draft = currentDraft(projectId!);
   if (!draft) return NextResponse.json({ error: "No report draft exists yet." }, { status: 404 });
-  return new Response(draft.content, { headers: { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="research-report-${projectId!.slice(0, 8)}.md"` } });
+  return new Response(withStaleNotice(draft.content, getProject(projectId!)?.stale ?? false), { headers: { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="research-report-${projectId!.slice(0, 8)}.md"` } });
 }
 
 export async function POST(request: Request) {

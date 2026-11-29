@@ -132,9 +132,19 @@ test("report data marks reviewer-validated and excluded figures and explains com
 
   // A source added after delivery makes the report stale: it no longer reads as human-validated.
   const { addDocument } = await import("../lib/db");
+  const { GET: downloadReport } = await import("../app/api/projects/[id]/report/route");
+  const { GET: downloadDraft } = await import("../app/api/reports/draft/route");
+  const markdown = async () => (await downloadReport(new Request(`http://localhost/api/projects/${project.id}/report`), { params: Promise.resolve({ id: project.id }) })).text();
+  const draft = async () => (await downloadDraft(new Request(`http://localhost/api/reports/draft?project=${project.id}`))).text();
   assert.equal(getProject(project.id)!.stale, false);
+  assert.match(await markdown(), /^# Visual report/);
+  assert.match(await draft(), /^# Visual report/);
   await new Promise(resolve => setTimeout(resolve, 5)); // ISO timestamps must differ from the report's.
   addDocument({ projectId: project.id, company: "BMW", year: 2025, filename: "late.pdf", path: "late.pdf", pages: 1, text: "Late addendum. ".repeat(20) });
   assert.equal(getProject(project.id)!.stale, true);
   assert.deepEqual([buildReportData(project.id)!.stale, buildReportData(project.id)!.humanValidated], [true, false]);
+  // The Markdown downloads say so too: a file leaves the app, so it must carry its own warning.
+  const warning = /^> \*\*Out of date:\*\* Sources were added after the last pipeline run, so they are not in this report yet\. Rerun the pipeline to include them\.\n\n# Visual report/;
+  assert.match(await markdown(), warning);
+  assert.match(await draft(), warning);
 });
