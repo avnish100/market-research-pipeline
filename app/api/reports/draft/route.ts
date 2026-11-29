@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { projectExists } from "@/lib/db";
 import { currentDraft, publishSnapshot, PublicationBlockedError, saveDraft } from "@/lib/research";
 
 const schema = z.object({ projectId: z.string().uuid(), content: z.string().min(20).max(500000), publish: z.boolean().optional() });
@@ -15,6 +16,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid draft." }, { status: 400 });
+  if (!projectExists(parsed.data.projectId)) return NextResponse.json({ error: "Project not found" }, { status: 404 });
   saveDraft(parsed.data.projectId, parsed.data.content);
   if (!parsed.data.publish) return NextResponse.json({ ok: true });
   try {

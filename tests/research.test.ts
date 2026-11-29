@@ -119,6 +119,14 @@ test("a run with no coverage record never reads as fully ready", async () => {
   assert.equal(queryAll("SELECT id FROM collection_tasks WHERE project_id=?", project.id).length, 7);
 });
 
+test("saving a draft for an unknown project answers 404, not a server error", async () => {
+  const { POST } = await import("../app/api/reports/draft/route");
+  const response = await POST(new Request("http://localhost/api/reports/draft", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ projectId: crypto.randomUUID(), content: "# Draft\n\nLong enough to pass validation." }) }));
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: "Project not found" });
+});
+
 test("file evidence is versioned and private URL ingestion is blocked", async () => {
   const { createProject, queryOne } = await import("../lib/db");
   const { ingestFileSource, ingestUrl } = await import("../lib/research");
