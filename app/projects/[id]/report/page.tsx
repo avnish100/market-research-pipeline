@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { formatKpi } from "@/lib/kpis";
 import { formatDuration } from "@/lib/metrics";
 import { buildReportData, type Bar, type KpiCell, type SourceRef } from "@/lib/report-data";
+import { STALE_NOTICE } from "@/lib/review-text";
 import PrintButton from "./print-button";
 
 type Props = { params: Promise<{ id: string }> };
@@ -39,11 +40,12 @@ export default async function ReportPage({ params }: Props) {
         <span>Generated {new Date(data.generatedAt).toLocaleDateString("en-GB", { dateStyle: "long" })}</span>
         <span>{data.companies.length} companies · {data.tables.length ? `${span}` : ""}</span>
         <span>Insights: {project.analyst || "—"}</span>
-        {data.humanValidated ? <b className="rp-badge ok">✓ Human-validated</b> : <b className="rp-badge draft">Draft · {data.openReviews} review item{data.openReviews === 1 ? "" : "s"} open</b>}
+        {data.humanValidated ? <b className="rp-badge ok">✓ Human-validated</b> : data.stale ? <b className="rp-badge draft">Out of date · rerun needed</b> : <b className="rp-badge draft">Draft · {data.openReviews} review item{data.openReviews === 1 ? "" : "s"} open</b>}
       </div>
     </header>
 
-    {!data.humanValidated && <div className="rp-banner">This report is a draft. Figures with open review items are not final until a reviewer resolves them in the workspace.</div>}
+    {data.stale ? <div className="rp-banner">{STALE_NOTICE}</div>
+      : !data.humanValidated && <div className="rp-banner">This report is a draft. Figures with open review items are not final until a reviewer resolves them in the workspace.</div>}
 
     <section className="rp-cards rp-block">
       {data.cards.map(card => <article key={card.company}>
@@ -102,6 +104,7 @@ export default async function ReportPage({ params }: Props) {
         <div className="rp-insights">{group.insights.map(insight => <article key={insight.title} className="rp-block">
           <h4>{insight.title}</h4>
           <p>{insight.body}</p>
+          {insight.corrections.length > 0 && <p className="rp-banner"><strong>Reviewer correction:</strong> {insight.corrections.join("; ")}.</p>}
           <div className="rp-chips">{insight.sources.map((s, i) => <Chip key={i} source={s} />)}<small>Model confidence {Math.round(insight.confidence * 100)}%</small></div>
         </article>)}</div>
       </div>) : <p className="rp-lede">No insights were produced for this run.</p>}

@@ -2,7 +2,9 @@ import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 import { load } from "cheerio";
-import { execute, queryAll, queryOne, transaction } from "./db";
+import { execute, getProject, queryAll, queryOne, transaction } from "./db";
+import { OTHER_THEME, THEMES, themeFor } from "./themes";
+import type { RunRecord } from "./types";
 
 export type SourceRecord = { id: string; project_id: string; kind: string; title: string; uri: string | null; company: string | null; status: string; classification: string; license: string | null; created_at: string; updated_at: string; version?: number; version_created_at?: string };
 export type SurveyRecord = { id: string; project_id: string; title: string; description: string; status: string; token: string | null; created_at: string; updated_at: string; questions?: SurveyQuestion[]; response_count?: number };
@@ -154,22 +156,53 @@ export function surveyDemand(surveyId: string) {
   return (survey.questions || []).filter(q => ["single","multiple"].includes(q.type)).map(q => ({ question: q.label, total: responses.length, options: q.options.map(option => ({ option, count: responses.filter(a => Array.isArray(a[q.id]) ? (a[q.id] as string[]).includes(option) : a[q.id] === option).length })) }));
 }
 
+/**
+ * Demand per research theme, 0-100: in the project's most recent survey that has responses, the highest share of
+ * respondents choosing an option that names the theme. Themes no option names get 0.
+ */
+function themeDemand(projectId: string): Map<string, number> {
+  const demand = new Map<string, number>();
+  const survey = listSurveys(projectId).find(s => (s.response_count || 0) > 0);
+  if (!survey) return demand;
+  for (const question of surveyDemand(survey.id)) for (const { option, count } of question.options) {
+    const theme = themeFor(option);
+    if (theme === OTHER_THEME || !question.total) continue;
+    demand.set(theme, Math.max(demand.get(theme) ?? 0, Math.round((count / question.total) * 1000) / 10));
+  }
+  return demand;
+}
+
+/**
+ * Drafts the research plan from what the project actually holds: one topic per research theme, demand from survey
+ * responses, and readiness from the last run's evidence coverage (the share of companies with passages on the theme).
+ * Every theme that is not fully covered gets a collection task naming the companies still missing.
+ */
 export function generatePlan(projectId: string) {
+  const timestamp = now();
+  const project = queryOne<{ objective: string; run_metrics: string | null }>("SELECT objective,run_metrics FROM projects WHERE id=?", projectId);
+  const companies = queryAll<{ company: string }>("SELECT DISTINCT company FROM documents WHERE project_id=?", projectId).map(x => x.company).sort((a, b) => a.localeCompare(b));
+  // Coverage is known only once a run's analysis recorded it. A run that predates coverage recording, is still in
+  // progress or failed early has no gap list, and must not read as "fully covered".
+  const recordedGaps = parse<RunRecord>(project?.run_metrics ?? null, { stages: {} }).gaps;
+  const analysed = recordedGaps !== undefined, gaps = recordedGaps ?? [];
+  const demand = themeDemand(projectId);
   transaction(() => {
     execute("DELETE FROM collection_tasks WHERE project_id=?", projectId);
     execute("DELETE FROM research_topics WHERE project_id=?", projectId);
+    THEMES.forEach((theme, index) => {
+      const missing = analysed ? gaps.find(g => g.theme === theme.name)?.missing ?? [] : companies;
+      const readiness = analysed && companies.length ? Math.round(((companies.length - missing.length) / companies.length) * 100) : 0;
+      const status = readiness === 100 ? "available" : readiness > 0 ? "limited" : "missing";
+      const topicId = crypto.randomUUID(), requirementId = crypto.randomUUID();
+      execute("INSERT INTO research_topics (id,project_id,name,demand,readiness,status,recommendation,created_at) VALUES (?,?,?,?,?,'draft',?,?)", topicId, projectId, theme.name, demand.get(theme.name) ?? 0, readiness,
+        readiness === 100 ? "Analyse" : readiness >= 50 ? "Analyse with qualifications" : "Collect additional evidence", timestamp);
+      execute("INSERT INTO research_requirements (id,topic_id,code,label,description,essential,status) VALUES (?,?,?,?,?,1,?)", requirementId, topicId, `R${index + 1}`, "Evidence from every company",
+        `Required to answer: ${project?.objective || theme.name}`, status);
+      if (readiness < 100) execute("INSERT INTO collection_tasks (id,project_id,requirement_id,title,deliverable,acceptance_test,priority) VALUES (?,?,?,?,?,?,?)", crypto.randomUUID(), projectId, requirementId,
+        `Collect ${theme.name} evidence${missing.length ? ` for ${missing.join(", ")}` : ""}`, "Validated evidence record with provenance", "Research lead confirms relevance, comparability and source quality", readiness === 0 ? "high" : "medium");
+    });
   });
-  const project = queryOne<{ objective: string }>("SELECT objective FROM projects WHERE id=?", projectId); const timestamp = now();
-  const themes = ["Market demand","Competitive landscape","Financial performance","Customer needs","Risks","Opportunities"];
-  transaction(() => themes.forEach((name,index) => {
-    const topicId = crypto.randomUUID(); const evidence = Number(queryOne<{ n: number }>("SELECT COUNT(*) n FROM evidence WHERE project_id=? AND is_noise=0", projectId)?.n || 0); const readiness = Math.min(100, Math.round(evidence / 2));
-    execute("INSERT INTO research_topics (id,project_id,name,demand,readiness,status,recommendation,created_at) VALUES (?,?,?,?,?,'draft',?,?)", topicId, projectId, name, Math.max(20, 85-index*11), readiness, readiness >= 50 ? "Analyse with qualifications" : "Collect additional evidence", timestamp);
-    const reqs = [`Define ${name.toLowerCase()} construct`, `Secure comparable evidence`, `Document limitations`];
-    reqs.forEach((label,i) => execute("INSERT INTO research_requirements (id,topic_id,code,label,description,essential,status) VALUES (?,?,?,?,?,?,?)", crypto.randomUUID(), topicId, `R${index+1}.${i+1}`, label, `Required to answer: ${project?.objective || name}`, i < 2 ? 1 : 0, readiness >= 50 ? "available" : "missing"));
-  }));
-  const missing = queryAll<{ id: string; label: string }>("SELECT r.id,r.label FROM research_requirements r JOIN research_topics t ON t.id=r.topic_id WHERE t.project_id=? AND r.status='missing' AND r.essential=1", projectId);
-  missing.forEach(r => execute("INSERT INTO collection_tasks (id,project_id,requirement_id,title,deliverable,acceptance_test,priority) VALUES (?,?,?,?,?,?,'high')", crypto.randomUUID(), projectId, r.id, `Collect evidence: ${r.label}`, "Validated evidence record with provenance", "Research lead confirms relevance, comparability and source quality"));
-  audit(projectId, "plan.generated", "project", projectId, "Research plan drafted from current evidence");
+  audit(projectId, "plan.generated", "project", projectId, "Research plan drafted from current evidence and survey demand");
 }
 
 export function createMonitor(projectId: string, sourceId: string, cadenceMinutes: number) {
@@ -179,4 +212,34 @@ export function createMonitor(projectId: string, sourceId: string, cadenceMinute
 
 export function enqueue(type: string, projectId: string | null, payload: Record<string,unknown> = {}, availableAt = now()) {
   const id = crypto.randomUUID(); execute("INSERT INTO jobs (id,project_id,type,payload,status,available_at,created_at) VALUES (?,?,?,?,'queued',?,?)", id, projectId, type, JSON.stringify(payload), availableAt, now()); return id;
+}
+
+/** Thrown when publication is not allowed yet; the API answers 409. */
+export class PublicationBlockedError extends Error {}
+
+/**
+ * The text Report Studio should show: the analyst's saved draft, unless the pipeline regenerated the report after it
+ * was saved. Then the new report wins and `outdatedDraft` says the draft was set aside.
+ */
+export function currentDraft(projectId: string): { content: string; outdatedDraft: boolean } | null {
+  const draft = queryOne<{ content: string; updated_at: string }>("SELECT content,updated_at FROM report_drafts WHERE project_id=?", projectId);
+  const report = queryOne<{ content: string; created_at: string }>("SELECT content,created_at FROM reports WHERE project_id=?", projectId);
+  if (draft && (!report || draft.updated_at >= report.created_at)) return { content: draft.content, outdatedDraft: false };
+  return report ? { content: report.content, outdatedDraft: Boolean(draft) } : null;
+}
+
+export function saveDraft(projectId: string, content: string): void {
+  execute("INSERT INTO report_drafts (project_id,content,updated_at) VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at", projectId, content, now());
+  audit(projectId, "report.draft_saved", "report", projectId);
+}
+
+/** Stores an immutable snapshot and returns its version. Only a delivered, fully reviewed, up-to-date report can be published. */
+export function publishSnapshot(projectId: string, content: string): number {
+  const project = getProject(projectId);
+  if (!project || project.status !== "complete" || project.stats.openReviews > 0) throw new PublicationBlockedError("Run the pipeline and resolve every review item before publishing.");
+  if (project.stale) throw new PublicationBlockedError("Sources were added after the last pipeline run, so they are not in this report yet. Rerun the pipeline before publishing.");
+  const version = Number(queryOne<{ n: number }>("SELECT COALESCE(MAX(version),0)+1 n FROM publication_snapshots WHERE project_id=?", projectId)?.n || 1);
+  execute("INSERT INTO publication_snapshots (id,project_id,version,content,created_at) VALUES (?,?,?,?,?)", crypto.randomUUID(), projectId, version, content, now());
+  audit(projectId, "report.published", "publication", null, `Snapshot v${version}`);
+  return version;
 }

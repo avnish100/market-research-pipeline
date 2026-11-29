@@ -1,14 +1,16 @@
 import OpenAI from "openai";
 import { execute, queryAll, queryOne, touchProject, transaction } from "./db";
-import { extractNumericClaims, fingerprint, isNoise, similarity, splitEvidence } from "./text";
+import { extractNumericClaims, fingerprint, isNoise, isTabular, normalizeText, similarity, splitEvidence } from "./text";
+import { KPIS, claimUnitFor, extractKpis, isAdjusted, kpiForMetric } from "./kpis";
 import { parseJsonReply, resolveLlm, type LlmConfig } from "./llm";
 import type { RunRecord, Stage } from "./types";
-import { THEMES } from "./themes";
+import { THEMES, gapLines, rankByCompany, roundRobin, themeGaps } from "./themes";
 
 type SourceDocument = { id: string; company: string; year: number; raw_text: string; pages: number };
 type Evidence = { id: string; document_id: string; content: string; confidence: number; company: string; year: number };
-type Claim = { id: string; evidence_id: string; company: string; metric: string; value: number; unit: string; year: number };
-type ConflictPayload = { options: Claim[]; values?: number[] };
+/** kpi, currency and base_value are absent from conflict payloads written before KPI keys existed. */
+type Claim = { id: string; evidence_id: string; company: string; metric: string; value: number; unit: string; year: number; kpi?: string | null; currency?: string | null; base_value?: number | null };
+type ConflictPayload = { kpi?: string; options: Claim[]; values?: number[] };
 type ResolvedConflict = { status: "approved" | "rejected"; payload: string; decision: string | null; resolved_at: string | null };
 type ReviewDecision = { action: "approve" | "reject"; selectedClaimId?: string; note?: string; durationSeconds?: number };
 type CitationCounts = { droppedInsights: number; removedCitations: number };
@@ -32,7 +34,7 @@ export async function runPipeline(projectId: string) {
   touchProject(projectId, { stage: "clean", progress: 28 });
   await timed(projectId, "clean", () => clean(projectId));
   touchProject(projectId, { stage: "validate", progress: 46 });
-  await timed(projectId, "validate", () => validate(projectId));
+  await timed(projectId, "validate", () => validate(projectId, documents));
   touchProject(projectId, { stage: "analyze", progress: 64 });
   await timed(projectId, "analyze", () => analyze(projectId));
   touchProject(projectId, { stage: "structure", progress: 82 });
@@ -105,53 +107,118 @@ function clean(projectId: string) {
   });
 }
 
-function validate(projectId: string) {
+/**
+ * Stores two kinds of claims: figures stated in prose, and the headline KPIs the report reads from each document's own
+ * tables (the KPI dictionary). Both carry the KPI they report, so the report's figures take part in the conflict check.
+ * A KPI is attached to the clean passage that contains it; one that sits only in a passage marked as noise is not a
+ * claim (the report still shows it, unchecked).
+ */
+function validate(projectId: string, documents: SourceDocument[]) {
   execute("DELETE FROM claims WHERE project_id=?", projectId);
   const evidence = queryAll<Evidence>(`SELECT e.id,e.document_id,e.content,e.confidence,d.company,d.year FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.project_id=? AND e.is_noise=0`, projectId);
+  const insert = (row: Evidence, claim: { metric: string; value: number; unit: string; currency: string | null; baseValue: number; kpi: string | null }, confidence: number) =>
+    execute(`INSERT INTO claims (id,project_id,evidence_id,company,metric,value,unit,year,confidence,kpi,currency,base_value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      crypto.randomUUID(), projectId, row.id, row.company, claim.metric, claim.value, claim.unit, row.year, confidence, claim.kpi, claim.currency, claim.baseValue);
   transaction(() => {
-    for (const row of evidence) {
-      for (const claim of extractNumericClaims(row.content)) {
-        execute(`INSERT INTO claims (id,project_id,evidence_id,company,metric,value,unit,year,confidence) VALUES (?,?,?,?,?,?,?,?,?)`,
-          crypto.randomUUID(), projectId, row.id, row.company, claim.metric, claim.value, claim.unit, row.year, 0.78);
+    for (const doc of documents) {
+      const passages = evidence.filter(row => row.document_id === doc.id);
+      const headline = extractKpis(doc.raw_text);
+      // Which KPIs this report states as adjusted figures: a prose statement must be of the same variant to be compared.
+      const adjusted = new Set(headline.filter(kpi => isAdjusted(kpi.definition)).map(kpi => kpi.key));
+      for (const row of passages) {
+        for (const claim of extractNumericClaims(row.content)) {
+          const variant = isAdjusted(claim.metric), kpi = kpiForMetric(claim.metric, claim.kind, variant);
+          insert(row, { ...claim, kpi: kpi && adjusted.has(kpi) === variant ? kpi : null }, 0.78);
+        }
+      }
+      for (const kpi of headline) {
+        const def = KPIS.find(k => k.key === kpi.key)!;
+        if (def.derived) continue;
+        const quote = normalizeText(kpi.quote), passage = passages.find(row => row.content.includes(quote));
+        if (!passage) continue;
+        insert(passage, { metric: kpi.definition, value: kpi.value, unit: claimUnitFor(def.unit), currency: kpi.currency ?? null, baseValue: kpi.value, kpi: kpi.key }, 0.9);
       }
     }
   });
   findConflicts(projectId);
 }
 
+/** Above this relative spread two statements of one figure disagree; above HIGH_PRIORITY_SPREAD the item is high priority. */
+const CONFLICT_SPREAD = 0.025, HIGH_PRIORITY_SPREAD = 0.1;
+/** Prose labels this similar are treated as the same metric when a claim reports no headline KPI. */
+const LABEL_SIMILARITY = 0.55;
+
+const baseOf = (claim: Claim) => claim.base_value ?? claim.value;
+const kindOf = (claim: Claim) => claim.unit === "%" ? "%" : /illion|^bn$|^mn$/.test(claim.unit) ? "money" : "units";
+const spread = (values: number[]) => (Math.max(...values) - Math.min(...values)) / Math.max(Math.abs(Math.max(...values)), Math.abs(Math.min(...values)), 1);
+const distinct = (values: number[]) => [...new Set(values)].sort((x, y) => x - y);
+const figure = (claim: Claim) => `${claim.value} ${claim.unit}`;
+
+/**
+ * Flags figures that the sources state differently. Claims that report a headline KPI are grouped by company, year and
+ * KPI and compared on their normalised value, so "€120.0 billion" and "€98,000 million" for revenue conflict, and every
+ * distinct value becomes an option. Other claims keep the pairwise label-similarity check, within one kind of measure
+ * and, where both state one, one currency. Earlier reviewer decisions carry over while the set of values is unchanged.
+ */
 function findConflicts(projectId: string) {
-  const claims = queryAll<Claim>("SELECT id,evidence_id,company,metric,value,unit,year FROM claims WHERE project_id=?", projectId);
+  const claims = queryAll<Claim>("SELECT id,evidence_id,company,metric,value,unit,year,kpi,currency,base_value FROM claims WHERE project_id=?", projectId);
   const earlier = new Map<string, ResolvedConflict>();
   for (const row of queryAll<ResolvedConflict>("SELECT status,payload,decision,resolved_at FROM work_items WHERE project_id=? AND type='metric_conflict' AND status<>'open'", projectId)) {
-    const { options, values } = JSON.parse(row.payload) as ConflictPayload;
-    earlier.set(conflictSignature(options[0], values || distinct(options.map(x => x.value))), row);
+    const payload = JSON.parse(row.payload) as ConflictPayload;
+    earlier.set(signatureOf(payload), row);
   }
-  const created = new Set<string>();
+  const conflicts = [...kpiConflicts(claims), ...labelConflicts(claims.filter(c => !c.kpi))];
   transaction(() => {
-  execute("DELETE FROM work_items WHERE project_id=? AND type='metric_conflict'", projectId);
-  for (let i = 0; i < claims.length; i++) for (let j = i + 1; j < claims.length; j++) {
-    const a = claims[i], b = claims[j];
-    if (a.company !== b.company || a.year !== b.year || a.unit !== b.unit || similarity(a.metric, b.metric) < 0.55) continue;
-    const delta = Math.abs(a.value - b.value) / Math.max(Math.abs(a.value), Math.abs(b.value), 1);
-    const key = [a.company, a.year, a.metric.toLowerCase().slice(0, 18)].join("|");
-    if (delta > 0.025 && !created.has(key)) {
-      created.add(key);
-      // Every value reported for this metric, so that a newly added figure reopens the review.
-      const values = distinct(claims.filter(c => c.company === a.company && c.year === a.year && c.unit === a.unit && Math.max(similarity(c.metric, a.metric), similarity(c.metric, b.metric)) >= 0.55).map(c => c.value));
-      const carried = carryOver(earlier.get(conflictSignature(a, values)), [a, b]);
+    execute("DELETE FROM work_items WHERE project_id=? AND type='metric_conflict'", projectId);
+    for (const { title, payload } of conflicts) {
+      const carried = carryOver(earlier.get(signatureOf(payload)), payload.options);
+      const first = payload.options[0];
       execute(`INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,decision,created_at,resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-        crypto.randomUUID(), projectId, "metric_conflict", `${a.company}: conflicting ${a.metric.trim()} values`,
-        `Two source passages report ${a.value} ${a.unit} and ${b.value} ${b.unit} for ${a.year}. Select the value that should be used in the report.`,
-        delta > 0.1 ? "high" : "medium", carried?.status || "open", JSON.stringify({ options: [a, b], values }), carried?.decision || null, new Date().toISOString(), carried?.resolvedAt || null);
+        crypto.randomUUID(), projectId, "metric_conflict", title,
+        `Source passages report ${payload.options.map(figure).join(", ")} for ${first.year}. Select the value that should be used in the report.`,
+        spread(payload.values!) > HIGH_PRIORITY_SPREAD ? "high" : "medium", carried?.status || "open", JSON.stringify(payload), carried?.decision || null, new Date().toISOString(), carried?.resolvedAt || null);
     }
-  }
   });
 }
 
-const distinct = (values: number[]) => [...new Set(values)].sort((x, y) => x - y);
+type FoundConflict = { title: string; payload: ConflictPayload & { values: number[] } };
 
-function conflictSignature(claim: Claim, values: number[]): string {
-  return JSON.stringify([claim.company, claim.year, claim.unit, claim.metric.trim().toLowerCase(), values]);
+function kpiConflicts(claims: Claim[]): FoundConflict[] {
+  const groups = new Map<string, Claim[]>();
+  for (const claim of claims.filter(c => c.kpi)) {
+    const key = [claim.company, claim.year, claim.kpi].join("|");
+    groups.set(key, [...(groups.get(key) || []), claim]);
+  }
+  return [...groups.values()].flatMap(group => {
+    const values = distinct(group.map(baseOf));
+    if (values.length < 2 || spread(values) <= CONFLICT_SPREAD) return [];
+    // One option per value, in the order the sources state them: the order carries no preference, unlike sorting.
+    const options = group.filter((claim, i) => group.findIndex(other => baseOf(other) === baseOf(claim)) === i);
+    const label = KPIS.find(k => k.key === group[0].kpi)?.label ?? group[0].metric;
+    return [{ title: `${group[0].company}: conflicting figures for ${label}`, payload: { kpi: group[0].kpi!, options, values } }];
+  });
+}
+
+function labelConflicts(claims: Claim[]): FoundConflict[] {
+  const found: FoundConflict[] = [], created = new Set<string>();
+  const comparable = (a: Claim, b: Claim) => a.company === b.company && a.year === b.year && kindOf(a) === kindOf(b)
+    && (!a.currency || !b.currency || a.currency === b.currency) && similarity(a.metric, b.metric) >= LABEL_SIMILARITY;
+  for (let i = 0; i < claims.length; i++) for (let j = i + 1; j < claims.length; j++) {
+    const a = claims[i], b = claims[j], key = [a.company, a.year, a.metric.toLowerCase().slice(0, 18)].join("|");
+    if (!comparable(a, b) || spread([baseOf(a), baseOf(b)]) <= CONFLICT_SPREAD || created.has(key)) continue;
+    created.add(key);
+    // Every value reported for this metric, so that a newly added figure reopens the review.
+    const values = distinct(claims.filter(c => c === a || c === b || comparable(c, a) || comparable(c, b)).map(baseOf));
+    found.push({ title: `${a.company}: conflicting ${a.metric.trim()} values`, payload: { options: [a, b], values } });
+  }
+  return found;
+}
+
+/** Identifies "the same conflict" across runs: KPI conflicts by KPI, others by their first label. */
+function signatureOf(payload: ConflictPayload): string {
+  const first = payload.options[0], values = payload.values || distinct(payload.options.map(baseOf));
+  return payload.kpi ? JSON.stringify([first.company, first.year, "kpi", payload.kpi, values])
+    : JSON.stringify([first.company, first.year, kindOf(first), first.metric.trim().toLowerCase(), values]);
 }
 
 /** Re-applies an earlier reviewer decision to the same conflict, pointing it at the new run's claim ids. */
@@ -160,7 +227,7 @@ function carryOver(previous: ResolvedConflict | undefined, options: Claim[]) {
   const decision = JSON.parse(previous.decision) as ReviewDecision & { carriedOver?: boolean };
   if (previous.status === "approved") {
     const before = (JSON.parse(previous.payload) as ConflictPayload).options.find(x => x.id === decision.selectedClaimId);
-    const now = options.find(x => x.value === before?.value);
+    const now = before && options.find(x => baseOf(x) === baseOf(before));
     if (!now) return null;
     decision.selectedClaimId = now.id;
   }
@@ -169,11 +236,16 @@ function carryOver(previous: ResolvedConflict | undefined, options: Claim[]) {
 
 async function analyze(projectId: string) {
   const evidence = queryAll<Evidence>(`SELECT e.id,e.content,e.confidence,d.company,d.year FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.project_id=? AND e.is_noise=0`, projectId);
-  const selected: Record<string, Evidence[]> = {};
+  const companies = queryAll<{ company: string }>("SELECT DISTINCT company FROM documents WHERE project_id=?", projectId).map(x => x.company).sort((a, b) => a.localeCompare(b));
+  // Evidence per theme is taken company by company, so one company with many matching passages cannot crowd out the rest.
+  const ranked: Record<string, Map<string, Evidence[]>> = {}, selected: Record<string, Evidence[]> = {};
   for (const [category, keywords] of Object.entries(categories)) {
-    selected[category] = evidence.map(row => ({ row, score: keywords.reduce((n, key) => n + (row.content.toLowerCase().includes(key) ? 1 : 0), 0) }))
-      .filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 6).map(x => x.row);
+    ranked[category] = rankByCompany(evidence, keywords);
+    selected[category] = roundRobin(ranked[category]);
   }
+  const gaps = themeGaps(ranked, companies);
+  updateRun(projectId, run => Object.assign(run, { gaps }));
+  if (gaps.length) addEvent(projectId, "analyze", "warning", gapLines(gaps).join(" "));
 
   const llm = resolveLlm();
   const failures: string[] = [];
@@ -195,7 +267,7 @@ async function analyze(projectId: string) {
     }
     console.error("No LLM model succeeded; using deterministic analyst");
   }
-  deterministicAnalyze(projectId, selected);
+  deterministicAnalyze(projectId, ranked, selected);
   addEvent(projectId, "analyze", "progress", `Using the offline extractive analyst${llm ? " after external models were unavailable" : " because no LLM is configured"}.`);
   // Keep the counts if a model answered but nothing it returned was usable.
   updateRun(projectId, run => Object.assign(run, { analyst: "offline" }, counts.droppedInsights || counts.removedCitations ? counts : {}));
@@ -212,14 +284,35 @@ function describeFailure(error: unknown): string {
   return "failed";
 }
 
-function deterministicAnalyze(projectId: string, selected: Record<string, Evidence[]>) {
+/** Companies quoted per offline insight. */
+const OFFLINE_COMPANIES_PER_INSIGHT = 4;
+const PAGE_MARKER = /--\s*\d+\s+of\s+\d+\s*--/g;
+
+/** The first sentence of a company's passages that is about the theme and reads as prose, not as a table. */
+function themeSentence(rows: Evidence[], keywords: string[]): { row: Evidence; sentence: string } | null {
+  for (const row of rows) {
+    const sentence = row.content.replace(PAGE_MARKER, " ").replace(/\s+/g, " ").split(/(?<=[.!?])\s/)
+      .find(s => !isTabular(s) && keywords.some(key => s.toLowerCase().includes(key)));
+    if (sentence) return { row, sentence: sentence.trim() };
+  }
+  return null;
+}
+
+/**
+ * The offline analyst: one quoted sentence per company (up to four), so a finding compares companies rather than
+ * repeating the one with most text. Falls back to the first sentence of the top passages when none qualifies.
+ */
+function deterministicAnalyze(projectId: string, ranked: Record<string, Map<string, Evidence[]>>, selected: Record<string, Evidence[]>) {
   const now = new Date().toISOString();
   for (const [category, rows] of Object.entries(selected)) {
     if (!rows.length) continue;
-    const companies = [...new Set(rows.map(x => x.company))];
-    const sentences = rows.slice(0, 3).map(x => x.content.split(/(?<=[.!?])\s/)[0]).join(" ");
+    const quotes = [...ranked[category]!.values()].slice(0, OFFLINE_COMPANIES_PER_INSIGHT)
+      .map(companyRows => themeSentence(companyRows, categories[category]!)).filter((x): x is { row: Evidence; sentence: string } => Boolean(x));
+    const used = quotes.length ? quotes : rows.slice(0, 3).map(row => ({ row, sentence: row.content.split(/(?<=[.!?])\s/)[0]! }));
+    const companies = [...new Set(used.map(x => x.row.company))];
     execute(`INSERT INTO insights (id,project_id,category,title,body,confidence,evidence_ids,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-      crypto.randomUUID(), projectId, category, `${category} signal across ${companies.join(", ")}`, sentences.slice(0, 1200), Math.min(0.9, 0.58 + rows.length * 0.04), JSON.stringify(rows.slice(0, 3).map(x => x.id)), now);
+      crypto.randomUUID(), projectId, category, `${category} signal across ${companies.join(", ")}`, used.map(x => x.sentence).join(" ").slice(0, 1200),
+      Math.min(0.9, 0.58 + rows.length * 0.04), JSON.stringify(used.map(x => x.row.id)), now);
   }
 }
 
@@ -264,6 +357,13 @@ function createCoverageReview(projectId: string, documents: SourceDocument[]) {
     execute(`INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
       crypto.randomUUID(), projectId, "coverage", "Evidence coverage is sparse", `Only ${insights} research themes have sufficient supporting text. Approve with this limitation or add more reports.`, "medium", "open", JSON.stringify({ insightCount: insights }), new Date().toISOString());
   }
+  // A theme with no evidence at all is a gap in the deliverable, so a person accepts it before delivery.
+  const stored = queryOne<{ run_metrics: string | null }>("SELECT run_metrics FROM projects WHERE id=?", projectId)?.run_metrics;
+  const empty = ((stored ? JSON.parse(stored) as RunRecord : { stages: {} }).gaps || []).filter(g => g.empty).map(g => g.theme);
+  if (empty.length) {
+    execute(`INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+      crypto.randomUUID(), projectId, "coverage", `No evidence found for: ${empty.join(", ")}`, "No source passage supports these research themes. Approve to deliver the report with this limitation, or add sources and rerun.", "medium", "open", JSON.stringify({ emptyThemes: empty }), new Date().toISOString());
+  }
 }
 
 export async function resolveWorkItem(projectId: string, itemId: string, decision: ReviewDecision) {
@@ -276,26 +376,36 @@ export async function resolveWorkItem(projectId: string, itemId: string, decisio
   } else delete recorded.selectedClaimId;
   execute("UPDATE work_items SET status=?,decision=?,resolved_at=? WHERE id=?", decision.action === "approve" ? "approved" : "rejected", JSON.stringify(recorded), new Date().toISOString(), itemId);
   addEvent(projectId, "structure", "human", `Reviewer ${decision.action === "approve" ? "approved" : "rejected"} one work item${decision.note ? " with a recorded rationale" : ""}.`);
-  const remaining = queryOne<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", projectId)?.n || 0;
-  if (remaining === 0) await finalizeProject(projectId);
+  await finalizeIfReviewed(projectId);
 }
 
-/** Approves every open checkpoint in one transaction and records that it was a batch decision. */
-export async function approveAllWorkItems(projectId: string, note = "Approved all open items from the review queue") {
-  const items = queryAll<{ id: string; type: string; payload: string }>("SELECT id,type,payload FROM work_items WHERE project_id=? AND status='open'", projectId);
-  if (!items.length) throw new Error("There are no open review items.");
-  const resolvedAt = new Date().toISOString();
+const openCount = (projectId: string) => queryOne<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", projectId)?.n || 0;
+
+/**
+ * Delivers the report once the last open item of a paused run is resolved. A project that is not waiting for review
+ * (never run, or already delivered) is left alone, so a monitor's review item cannot produce a report on its own.
+ */
+async function finalizeIfReviewed(projectId: string): Promise<number> {
+  const remaining = openCount(projectId);
+  const status = queryOne<{ status: string }>("SELECT status FROM projects WHERE id=?", projectId)?.status;
+  if (remaining === 0 && status === "review") await finalizeProject(projectId);
+  return remaining;
+}
+
+/**
+ * Approves every open checkpoint that needs no choice, in one transaction, and records it as a batch decision.
+ * Conflicting figures stay open: approving one means choosing a value, which a batch cannot do on the reviewer's behalf.
+ * Batch decisions carry no duration, so they count as untimed rather than as zero review time.
+ */
+export async function approveAllWorkItems(projectId: string, note = "Approved all open items from the review queue"): Promise<{ approved: number; remaining: number }> {
+  const items = queryAll<{ id: string }>("SELECT id FROM work_items WHERE project_id=? AND status='open' AND type<>'metric_conflict'", projectId);
+  if (!items.length) throw new Error("There are no open review items that can be approved in bulk.");
+  const resolvedAt = new Date().toISOString(), decision = JSON.stringify({ action: "approve", note, batch: true });
   transaction(() => {
-    for (const item of items) {
-      const options = item.type === "metric_conflict" ? (JSON.parse(item.payload) as ConflictPayload).options || [] : [];
-      const decision: Record<string, unknown> = { action: "approve", note, durationSeconds: 0, batch: true };
-      if (options[0]?.id) decision.selectedClaimId = options[0].id;
-      execute("UPDATE work_items SET status='approved',decision=?,resolved_at=? WHERE id=?", JSON.stringify(decision), resolvedAt, item.id);
-    }
+    for (const item of items) execute("UPDATE work_items SET status='approved',decision=?,resolved_at=? WHERE id=?", decision, resolvedAt, item.id);
   });
-  addEvent(projectId, "structure", "human", `Reviewer approved all ${items.length} open work items in one batch.`);
-  await finalizeProject(projectId);
-  return items.length;
+  addEvent(projectId, "structure", "human", `Reviewer approved ${items.length} open work item${items.length === 1 ? "" : "s"} in one batch.`);
+  return { approved: items.length, remaining: await finalizeIfReviewed(projectId) };
 }
 
 export async function finalizeProject(projectId: string) {

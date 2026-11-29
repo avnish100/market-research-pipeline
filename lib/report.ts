@@ -1,11 +1,13 @@
 import { getProject, queryAll, queryOne } from "./db";
 import { formatDuration, share } from "./metrics";
+import { evidenceRef as ref, supersededNotes } from "./review-text";
+import { gapLines } from "./themes";
+import type { WorkItem } from "./types";
 
 type ClaimOption = { id: string; evidence_id: string; company: string; metric: string; value: number; unit: string; year: number };
 type Decision = { action: "approve" | "reject"; selectedClaimId?: string; note?: string; carriedOver?: boolean };
 type Resolution = { title: string; status: string; selected: ClaimOption | null; alternatives: ClaimOption[]; note?: string };
 
-const ref = (id: string) => `E-${id.slice(0, 8)}`;
 const figure = (claim: ClaimOption) => `${claim.value} ${claim.unit}`;
 
 export function buildReport(projectId: string): string {
@@ -26,13 +28,7 @@ export function buildReport(projectId: string): string {
     byRow.set(x, resolution);
     return resolution;
   });
-  const superseded = new Map<string, string>();
-  for (const r of resolutions) for (const alt of r.alternatives) {
-    const correction = r.selected
-      ? `passage ${ref(alt.evidence_id)} reports ${alt.metric.trim()} as ${figure(alt)}; reviewer-validated value is ${figure(r.selected)}`
-      : `passage ${ref(alt.evidence_id)} reports ${alt.metric.trim()} as ${figure(alt)}; this figure was excluded on review`;
-    superseded.set(alt.evidence_id, [superseded.get(alt.evidence_id), correction].filter(Boolean).join("; "));
-  }
+  const superseded = supersededNotes(decisions.map(x => ({ type: x.type, status: x.status as WorkItem["status"], payload: JSON.parse(x.payload) as Record<string, unknown>, decision: x.decision ? JSON.parse(x.decision) as Record<string, unknown> : null })));
 
   const sections = new Map<string, typeof insights>();
   for (const insight of insights) sections.set(insight.category, [...(sections.get(insight.category) || []), insight]);
@@ -70,6 +66,7 @@ export function buildReport(projectId: string): string {
     ["Insights with valid evidence links", share(m.traceableInsights, m.insights)],
     ["LLM insights dropped for invalid citations", m.droppedInsights === null ? "n/a (offline analyst)" : m.droppedInsights],
     ["Analyst", m.analyst || "—"],
+    ["Evidence gaps", gapLines(m.gaps).join(" ") || "None"],
   ])}${synthetic ? "\n\n*These results come from synthetic sample reports and have not been validated on real filings.*" : ""}\n\n` : "";
 
   return `# ${project.name}\n\n**Market research report · ${project.geography}**  \nGenerated ${new Date().toLocaleDateString("en-GB", { dateStyle: "long" })}\n\n## Executive brief\n\n${project.objective}\n\nThis report synthesizes ${evidenceCount} cleaned evidence passages from ${documents.length} annual reports. Findings are source-linked and confidence-scored; reviewer decisions are recorded in the methodology appendix.\n\n${body || "## Findings\n\nNo sufficiently supported insight was identified."}\n\n${validated}## Source register\n\n${documents.map(doc => `- ${doc.company}, ${doc.year}: ${doc.filename}`).join("\n")}\n\n## Methodology and review record\n\nThe pipeline extracted text from uploaded PDFs, removed common boilerplate and duplicate passages, detected numeric claims, flagged inconsistent figures, synthesized themes, and required human resolution of material exceptions. Where reviewers selected between conflicting figures, the selected value appears in the validated figures table and supersedes the alternative wherever that passage is cited.\n\n${record}\n\n${runMetrics}---\n*Axon Research OS proof of concept. Validate material conclusions against the original filings before external use.*\n`;

@@ -1,3 +1,5 @@
+import type { ThemeGap } from "./themes";
+
 export type Stage = "collect" | "clean" | "validate" | "analyze" | "structure" | "deliver";
 
 export type Project = {
@@ -51,6 +53,8 @@ export type Insight = {
 /** What the pipeline records while it runs (stored as JSON in projects.run_metrics). */
 export type RunRecord = {
   stages: Partial<Record<Stage, { startedAt: string; endedAt?: string }>>;
+  /** Research themes that some or all companies have no supporting passage for. */
+  gaps?: ThemeGap[];
   events?: Array<{ id: string; at: string; stage: Stage; kind: "start" | "progress" | "success" | "warning" | "human"; message: string }>;
   analyst?: "llm" | "offline";
   droppedInsights?: number;
@@ -68,6 +72,7 @@ export type RunMetrics = {
   analystKind: "llm" | "offline" | null; analyst: string | null;
   droppedInsights: number | null; removedCitations: number | null;
   events: NonNullable<RunRecord["events"]>;
+  gaps: ThemeGap[];
   baselineMinutes: number | null; savedMs: number | null;
 };
 
@@ -77,5 +82,7 @@ export type ProjectDetail = Project & {
   workItems: WorkItem[];
   insights: Insight[];
   report: { content: string; created_at: string } | null;
+  /** True when a document was added after the report was generated, so the report does not include it. */
+  stale: boolean;
   stats: { evidence: number; cleanEvidence: number; numericClaims: number; openReviews: number; surveys: number; topics: number; sources: number; publications: number; monitors: number };
 };

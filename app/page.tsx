@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { Project, ProjectDetail, WorkItem } from "@/lib/types";
+import { resolutionText, STALE_NOTICE } from "@/lib/review-text";
 import RunMetricsCard from "./run-metrics";
 import WorkflowRail from "./components/workflow-rail";
 
@@ -35,12 +36,18 @@ export default function Home() {
 
   const loadProject = useCallback(async (id: string) => {
     const data = await request<{ project: ProjectDetail }>(`/api/projects/${id}`); setProject(data.project);
+    // Keep the selection in the URL so other workspaces' links and a reload come back to this project.
+    window.history.replaceState(null, "", `/?project=${id}${window.location.hash}`);
   }, []);
   const load = useCallback(async () => {
     const data = await request<{ projects: Project[] }>("/api/projects"); setProjects(data.projects);
-    if (data.projects[0]) await loadProject(data.projects[0].id); else setShowNew(true);
+    const requested = new URLSearchParams(window.location.search).get("project");
+    const selected = data.projects.find(p => p.id === requested) ?? data.projects[0];
+    if (selected) await loadProject(selected.id); else setShowNew(true);
   }, [loadProject]);
-  useEffect(() => { load().catch(e => setError(e.message)); }, [load]);
+  useEffect(() => {
+    load().then(() => { if (window.location.hash === "#upload") setShowUpload(true); }).catch(e => setError(e.message));
+  }, [load]);
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy("Creating project"); setError(""); const form = new FormData(event.currentTarget);
@@ -85,7 +92,10 @@ export default function Home() {
   }
 
   async function approveAll() {
-    if (!project?.stats.openReviews || !window.confirm(`Approve all ${project.stats.openReviews} open review items? For conflicting metrics, the first listed value will be selected.`)) return;
+    if (!project) return;
+    const open = project.workItems.filter(x => x.status === "open"), conflicts = open.filter(x => x.type === "metric_conflict").length;
+    if (open.length === conflicts) { setError("Only conflicting figures are open. Choose a value for each one in the review queue."); return; }
+    if (!window.confirm(`Approve ${open.length - conflicts} review item${open.length - conflicts === 1 ? "" : "s"}?${conflicts ? ` ${conflicts} conflicting figure${conflicts === 1 ? " needs" : "s need"} a value chosen and will stay open.` : ""}`)) return;
     setBusy("Approving review queue"); setError("");
     try {
       const data = await request<{ project: ProjectDetail }>(`/api/projects/${project.id}/reviews/approve-all`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: "Approved all open items from the review queue" }) });
@@ -107,10 +117,11 @@ export default function Home() {
       {project&&<WorkflowRail active="/" projectId={project.id} counts={{surveys:project.stats.surveys,topics:project.stats.topics,sources:project.stats.sources,claims:project.stats.numericClaims,insights:project.insights.length,openReviews:project.stats.openReviews,published:project.stats.publications,monitors:project.stats.monitors}}/>}
       <div className="content">
         {error && <div className="error"><span>!</span>{error}<button onClick={() => setError("")}>×</button></div>}
+        {project?.stale && <div className="error"><span>!</span>{STALE_NOTICE}</div>}
         {project ? <>
           <div className="overview-intro"><div><div className="eyebrow">YOUR RESEARCH, IN PERSPECTIVE</div><h1>Research overview</h1><p>From market demand to trusted insights. Connected, reviewable and ready to refresh.</p></div>{project.report?<a className="ghost" href={`/studio?project=${project.id}`}>Continue in Report Studio →</a>:<button className="ghost" onClick={()=>setShowUpload(true)}>Continue research →</button>}</div>
           <section className="active-project-card"><div className="active-project-copy"><div className="eyebrow">ACTIVE RESEARCH PROJECT · {project.id.slice(0,8).toUpperCase()}</div><h2>{project.name}</h2><p>{project.objective}</p><div className="project-tags"><span>{project.geography}</span><span>{new Set(project.documents.map(x=>x.company)).size||"No"} companies</span><span>{project.documents.length} source documents</span></div></div><div className="status"><span className={`status-${project.status}`}>{project.status}</span><strong>{project.progress}%</strong><i><em style={{ width: `${project.progress}%` }} /></i><small>Research progress · updated {new Date(project.updated_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small></div></section>
-          <section className="overview-kpis"><Metric label="Reference sources" value={project.documents.length} detail="Annual reports and research files"/><Metric label="Research records" value={project.stats.cleanEvidence} detail="Validated evidence passages"/><Metric label="Structured claims" value={project.stats.numericClaims} detail="Comparable measures"/><Metric label="Human decisions" value={project.stats.openReviews} detail={project.stats.openReviews?"Action required":"Queue clear"} warm={project.stats.openReviews>0}/></section>
+          <section className="overview-kpis"><Metric label="Reference sources" value={project.documents.length} detail="Annual reports and research files"/><Metric label="Research records" value={project.stats.cleanEvidence} detail={`Clean evidence passages · ${noise}% noise removed`}/><Metric label="Structured claims" value={project.stats.numericClaims} detail="Comparable measures"/><Metric label="Human decisions" value={project.stats.openReviews} detail={project.stats.openReviews?"Action required":"Queue clear"} warm={project.stats.openReviews>0}/></section>
           {project.stats.openReviews>0&&<section className="decision-callout"><div><small>YOUR NEXT DECISION</small><strong>{project.workItems.find(x=>x.status==="open")?.title}</strong><p>Human review keeps material claims and publication decisions trusted.</p></div><button className="button" onClick={()=>setReview(project.workItems.find(x=>x.status==="open")||null)}>Review now →</button></section>}
           <section className="panel pipeline-panel" id="pipeline">
             <div className="panel-title"><div><small>RESEARCH PIPELINE</small><h2>Annual reports → validated market intelligence</h2></div><button className="button" onClick={run} disabled={Boolean(busy) || !project.documents.length}>{project.status === "draft" ? "Start pipeline" : "Rerun pipeline"}</button></div>
@@ -129,7 +140,6 @@ export default function Home() {
               <p className="pipeline-privacy">Only the analysis stage can call an external model. PDF extraction, cleaning, validation, review decisions and report generation run locally.</p>
             </details>
           </section>
-          <section className="metrics"><Metric label="Sources ingested" value={project.documents.length} detail={`${new Set(project.documents.map(x => x.company)).size} companies`} /><Metric label="Evidence passages" value={project.stats.cleanEvidence} detail={`${noise}% noise removed`} /><Metric label="Numeric claims" value={project.stats.numericClaims} detail="Traceable to evidence" /><Metric label="Review items" value={project.stats.openReviews} detail={project.stats.openReviews ? "Human action required" : "Nothing outstanding"} warm={project.stats.openReviews > 0} /></section>
           <RunMetricsCard project={project} busy={Boolean(busy)} onSaveBaseline={saveBaseline} />
           <div className="grid">
             <section className="panel sources"><div className="panel-title"><div><small>SOURCE REGISTER</small><h2>Annual reports</h2></div><button className="ghost" onClick={() => setShowUpload(true)}>+ Upload PDF</button></div>{project.documents.length ? <div className="source-list">{project.documents.map(doc => <div className="source" key={doc.id}><div className="doc-icon">PDF</div><div><strong>{doc.company} · {doc.year}</strong><span>{doc.filename}</span></div><div className="source-stats"><strong>{doc.pages}</strong><small>pages</small></div><div className="source-stats"><strong>{Math.round(doc.characters / 1000)}k</strong><small>characters</small></div></div>)}</div> : <Empty title="No annual reports yet" text="Upload searchable PDF annual reports to begin the evidence pipeline." action="Upload first report" onClick={() => setShowUpload(true)} />}</section>
@@ -157,17 +167,12 @@ function prefillFromFile(event: React.ChangeEvent<HTMLInputElement>) {
   if (company && !companyInput.value) companyInput.value = company;
   if (year) yearInput.value = year;
 }
-function resolutionText(item: WorkItem) {
-  const decision = item.decision as { selectedClaimId?: string; note?: string; carriedOver?: boolean } | null;
-  const chosen = ((item.payload.options || []) as Array<{ id: string; value: number; unit: string }>).find(x => x.id === decision?.selectedClaimId);
-  return [item.status === "approved" && chosen ? `Using ${chosen.value} ${chosen.unit}` : "", decision?.note, decision?.carriedOver ? "Carried over from an earlier review" : ""].filter(Boolean).join(" · ") || "Decision recorded";
-}
 function Metric({ label, value, detail, warm = false }: { label: string; value: number; detail: string; warm?: boolean }) { return <article className="metric"><span>{label}</span><strong>{value}</strong><small className={warm ? "warm" : ""}>{detail}</small></article>; }
 function Empty({ title, text, action, onClick }: { title: string; text: string; action?: string; onClick?: () => void }) { return <div className="empty"><span>◇</span><strong>{title}</strong><p>{text}</p>{action && <button className="ghost" onClick={onClick}>{action}</button>}</div>; }
 function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) { return <div className="modal-bg" onMouseDown={e => e.target === e.currentTarget && onClose()}><div className="modal"><div className="modal-head"><h2>{title}</h2><button onClick={onClose}>×</button></div>{children}</div></div>; }
 function ReviewModal({ item, busy, onClose, onDecide }: { item: WorkItem; busy: string; onClose: () => void; onDecide: (action: "approve" | "reject", claim?: string, note?: string, durationSeconds?: number) => void }) {
   const [openedAt] = useState(() => Date.now()); const elapsed = () => (Date.now() - openedAt) / 1000;
   const options = (item.payload.options || []) as Array<{ id: string; metric: string; value: number; unit: string; year: number }>;
-  const [selected, setSelected] = useState(options[0]?.id || ""); const [note, setNote] = useState("");
-  return <Modal title="Review evidence" onClose={onClose}><div className="review-detail"><span className={`priority ${item.priority}`}>{item.priority} priority</span><h3>{item.title}</h3><p>{item.description}</p>{options.length > 0 && <div className="choices">{options.map(option => <button className={selected === option.id ? "selected" : ""} onClick={() => setSelected(option.id)} key={option.id}><strong>{option.value} {option.unit}</strong><span>{option.metric} · {option.year}</span></button>)}</div>}<label>Reviewer note<textarea value={note} onChange={e => setNote(e.target.value)} placeholder="Record the rationale for the audit trail…" /></label><div className="decision-actions"><button className="ghost" disabled={Boolean(busy)} onClick={() => onDecide("reject", selected, note, elapsed())}>Reject / exclude</button><button className="button" disabled={Boolean(busy)} onClick={() => onDecide("approve", selected, note, elapsed())}>Approve and continue →</button></div></div></Modal>;
+  const [selected, setSelected] = useState(""); const [note, setNote] = useState("");
+  return <Modal title="Review evidence" onClose={onClose}><div className="review-detail"><span className={`priority ${item.priority}`}>{item.priority} priority</span><h3>{item.title}</h3><p>{item.description}</p>{options.length > 0 && <div className="choices">{options.map(option => <button className={selected === option.id ? "selected" : ""} onClick={() => setSelected(option.id)} key={option.id}><strong>{option.value} {option.unit}</strong><span>{option.metric} · {option.year}</span></button>)}</div>}<label>Reviewer note<textarea value={note} onChange={e => setNote(e.target.value)} placeholder="Record the rationale for the audit trail…" /></label><div className="decision-actions"><button className="ghost" disabled={Boolean(busy)} onClick={() => onDecide("reject", selected, note, elapsed())}>Reject / exclude</button><button className="button" disabled={Boolean(busy) || (options.length > 0 && !selected)} title={options.length > 0 && !selected ? "Choose the value to use first" : undefined} onClick={() => onDecide("approve", selected, note, elapsed())}>Approve and continue →</button></div></div></Modal>;
 }

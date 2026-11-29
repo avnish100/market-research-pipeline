@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { extractKpis, formatChange, kpiForMetric, type KpiKey } from "../lib/kpis";
 import { themeFor } from "../lib/themes";
+import type { ClaimKind } from "../lib/text";
 
 // Isolated database and no LLM, set before lib/db is imported.
 process.env.AXON_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "axon-report-"));
@@ -34,16 +35,37 @@ test("the KPI dictionary reads every keyed ground-truth figure from the sample r
   assert.equal(extractKpis("Battery Electric Vehicles (BEV) 100 -- 1 of 2 -- Total Automotive Deliveries 1,000").find(k => k.key === "deliveries")!.page, 2);
 });
 
+test("a reviewer's choice supersedes only the passages that stated another value", async () => {
+  const { supersededNotes } = await import("../lib/review-text");
+  const option = (id: string, evidence_id: string, value: number) => ({ id, evidence_id, company: "BMW", year: 2024, metric: "Group revenues", value, unit: "million" });
+  const notes = supersededNotes([{ type: "metric_conflict", status: "approved",
+    payload: { kpi: "revenue", options: [option("c1", "aaaaaaaa-1", 152180), option("c2", "bbbbbbbb-2", 134600)] }, decision: { action: "approve", selectedClaimId: "c1" } }]);
+  assert.deepEqual([...notes.keys()], ["bbbbbbbb-2"]);
+  assert.match(notes.get("bbbbbbbb-2")!, /reviewer-validated value is 152180 million/);
+});
+
 test("maps labels to KPIs and themes, and formats changes", () => {
-  assert.deepEqual(["Group revenues", "Operating profit", "Battery-electric passenger car deliveries", "Automotive segment revenues", "Automotive EBIT margin"].map(kpiForMetric),
-    ["revenue", "ebit", "bev_deliveries", null, "operating_margin"]);
+  const labels: Array<[string, ClaimKind, string | null]> = [
+    ["Group revenues", "money", "revenue"], ["with consolidated revenues", "money", "revenue"], ["Reported EBIT", "money", "ebit"],
+    ["Operating profit", "money", "ebit"], ["Profit after tax", "money", "net_profit"], ["Automotive EBIT margin", "%", "operating_margin"],
+    ["Battery-electric passenger car deliveries", "units", "bev_deliveries"],
+    // An adjusted figure is a different measure from the plain one.
+    ["Adjusted Group EBIT", "money", null], ["with an adjusted return on sales", "%", null],
+    // Sub-metrics and look-alikes must not land on a headline KPI.
+    ["Revenue growth", "%", null], ["Automotive revenues", "money", null], ["Automotive segment revenues", "money", null], ["EBITDA margin", "%", null],
+    ["yielding an EBT margin", "%", null], ["Ducati motorcycle deliveries", "units", null], ["The core BMW brand achieved record deliveries", "units", null],
+  ];
+  for (const [label, kind, expected] of labels) assert.equal(kpiForMetric(label, kind), expected, label);
+  // When the report's own headline figure is the adjusted one, only adjusted statements are the same measure.
+  assert.deepEqual([kpiForMetric("Adjusted Group EBIT", "money", true), kpiForMetric("with an adjusted return on sales", "%", true), kpiForMetric("Reported EBIT", "money", true), kpiForMetric("EBIT", "money", true)],
+    ["ebit", "operating_margin", null, null]);
   assert.deepEqual(["Financials", "Demand", "electrification", "Segments", "Risks", "Something else"].map(c => themeFor(c)),
     ["Financial performance", "Consumer demand", "Electrification", "Segments", "Risks", "Other themes"]);
   assert.deepEqual([formatChange(100, 104.1, "money"), formatChange(10.1, 9.8, "%"), formatChange(null, 1, "units")], ["+4.1%", "−0.3 pp", null]);
 });
 
 test("report data marks reviewer-validated and excluded figures and explains comparability", async () => {
-  const { createProject } = await import("../lib/db");
+  const { createProject, getProject: getProjectNow } = await import("../lib/db");
   const { ingestPdf } = await import("../lib/ingest");
   const { runPipeline, resolveWorkItem } = await import("../lib/pipeline");
   const { buildReportData } = await import("../lib/report-data");
@@ -55,6 +77,10 @@ test("report data marks reviewer-validated and excluded figures and explains com
   assert.equal(data.humanValidated, false);
   assert.deepEqual(data.years, [2024, 2025]);
   assert.deepEqual(data.companies, ["Audi", "BMW", "JLR", "Mercedes-Benz"]);
+  // No sample report discusses risks, and Segments wording appears only for BMW and Mercedes-Benz.
+  assert.deepEqual(data.metrics.gaps.find(g => g.theme === "Risks"), { theme: "Risks", missing: ["Audi", "BMW", "JLR", "Mercedes-Benz"], empty: true });
+  assert.deepEqual(data.metrics.gaps.find(g => g.theme === "Segments"), { theme: "Segments", missing: ["Audi", "JLR"], empty: false });
+  assert.ok(getProjectNow(project.id)!.workItems.some(w => w.type === "coverage" && w.title === "No evidence found for: Risks"));
 
   // Approve BMW revenue and Audi EBIT with the correct values; reject the Mercedes BEV conflict.
   const { getProject } = await import("../lib/db");
@@ -89,10 +115,12 @@ test("report data marks reviewer-validated and excluded figures and explains com
   assert.match(caveats, /operating profit \(EBIT\) for JLR; BEV deliveries for JLR/);
   assert.match(caveats, /Mercedes-Benz BEV deliveries 2024/);
   assert.match(caveats, /synthetic sample reports/);
+  assert.match(caveats, /No evidence was found for Risks\./);
+  assert.match(caveats, /Segments has no supporting passages for Audi, JLR\./);
   assert.doesNotMatch(caveats, /differs from the company's own KPI table/, "correct choices agree with the KPI table");
 
   assert.ok(data.themes.length > 0 && data.themes.every(t => t.insights.every(i => i.sources.length > 0 && i.sources.every(s => s.exactPage))));
-  assert.deepEqual(data.review.map(r => r.status).sort(), ["approved", "approved", "rejected"]);
+  assert.deepEqual(data.review.map(r => r.status).sort(), ["approved", "approved", "approved", "rejected"]);
 
   // A reviewer who picks the planted value is shown next to the company's own KPI table figure.
   const second = createProject({ name: "Wrong pick", objective: "Check that a contradicting reviewer choice stays visible.", geography: "Europe" });
@@ -106,4 +134,22 @@ test("report data marks reviewer-validated and excluded figures and explains com
   const revenue = buildReportData(second.id)!.tables[0].rows.find(r => r.kpi.key === "revenue")!.cells[2024];
   assert.deepEqual([revenue.value, revenue.tableValue], [134600, 152180]);
   assert.match(buildReportData(second.id)!.caveats.join(" "), /BMW revenue 2024 \(chosen €134,600m; the report's own KPI table shows €152,180m\)/);
+
+  // A source added after delivery makes the report stale: it no longer reads as human-validated.
+  const { addDocument } = await import("../lib/db");
+  const { GET: downloadReport } = await import("../app/api/projects/[id]/report/route");
+  const { GET: downloadDraft } = await import("../app/api/reports/draft/route");
+  const markdown = async () => (await downloadReport(new Request(`http://localhost/api/projects/${project.id}/report`), { params: Promise.resolve({ id: project.id }) })).text();
+  const draft = async () => (await downloadDraft(new Request(`http://localhost/api/reports/draft?project=${project.id}`))).text();
+  assert.equal(getProject(project.id)!.stale, false);
+  assert.match(await markdown(), /^# Visual report/);
+  assert.match(await draft(), /^# Visual report/);
+  await new Promise(resolve => setTimeout(resolve, 5)); // ISO timestamps must differ from the report's.
+  addDocument({ projectId: project.id, company: "BMW", year: 2025, filename: "late.pdf", path: "late.pdf", pages: 1, text: "Late addendum. ".repeat(20) });
+  assert.equal(getProject(project.id)!.stale, true);
+  assert.deepEqual([buildReportData(project.id)!.stale, buildReportData(project.id)!.humanValidated], [true, false]);
+  // The Markdown downloads say so too: a file leaves the app, so it must carry its own warning.
+  const warning = /^> \*\*Out of date:\*\* Sources were added after the last pipeline run, so they are not in this report yet\. Rerun the pipeline to include them\.\n\n# Visual report/;
+  assert.match(await markdown(), warning);
+  assert.match(await draft(), warning);
 });

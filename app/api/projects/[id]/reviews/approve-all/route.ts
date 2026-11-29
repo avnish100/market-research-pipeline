@@ -13,9 +13,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const parsed = schema.safeParse(await request.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message }, { status: 400 });
   try {
-    const approved = await approveAllWorkItems(id, parsed.data.note || undefined);
-    audit(id,"review.approve_all","work_item",null,parsed.data.note||"Batch approval",{approved});
-    return NextResponse.json({ approved, project: getProject(id) });
+    const { approved, remaining } = await approveAllWorkItems(id, parsed.data.note || undefined);
+    audit(id,"review.approve_all","work_item",null,parsed.data.note||"Batch approval",{approved,remaining});
+    return NextResponse.json({ approved, remaining, project: getProject(id) });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Batch approval failed" }, { status: 400 });
   }

@@ -129,6 +129,11 @@ db.exec(`
 for (const column of ["analyst TEXT", "run_metrics TEXT", "baseline_minutes REAL"]) {
   try { db.exec(`ALTER TABLE projects ADD COLUMN ${column}`); } catch { /* column already exists */ }
 }
+// Claims are rebuilt on every run, so existing rows need no backfill: kpi is the headline KPI a claim reports (or null),
+// base_value the comparable value (money in millions).
+for (const column of ["kpi TEXT", "currency TEXT", "base_value REAL"]) {
+  try { db.exec(`ALTER TABLE claims ADD COLUMN ${column}`); } catch { /* column already exists */ }
+}
 
 const json = <T>(value: string | null): T | null => (value ? JSON.parse(value) as T : null);
 type DbValue = string | number | bigint | Uint8Array | null;
@@ -174,7 +179,11 @@ export function getProject(id: string): ProjectDetail | null {
   const run = json<RunRecord>(get<{ run_metrics: string | null }>("SELECT run_metrics FROM projects WHERE id=?", id)?.run_metrics ?? null);
   const metrics = buildMetrics({ run, baselineMinutes: project.baseline_minutes ?? null, analyst: project.analyst ?? null, documents: documents.length, passages: stats.cleanEvidence, claims: stats.numericClaims, workItems, insights,
     evidenceIds: new Set(all<{ id: string }>("SELECT id FROM evidence WHERE project_id=?", id).map(x => x.id)) });
-  return { ...project, documents, workItems, insights, report, stats, metrics };
+  // Stale: a source was added after the last run started, so the run (and any report built from it, even one delivered
+  // after review) has not processed it. Compared with the run start, not the report time, to cover uploads during review.
+  const runStart = run?.stages.collect?.startedAt;
+  const stale = Boolean(runStart && documents.some(doc => doc.created_at > runStart));
+  return { ...project, documents, workItems, insights, report, stale, stats, metrics };
 }
 
 export function addDocument(row: { projectId: string; company: string; year: number; filename: string; path: string; pages: number; text: string }): Document {

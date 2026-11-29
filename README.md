@@ -27,7 +27,15 @@ Open http://localhost:3000.
 | Living Updates | Schedules URL checks; changed sources become new versions and human review items |
 | Governance & Audit | Shows review decisions, agent activity, publication records and other auditable events |
 
-The control model is deliberate: agents may draft, extract, compare and recommend, but they never approve their own work. Material conflicts, changed sources and publication gates stay with a person. **Approve all** is available in the Overview review queue for a deliberate batch decision.
+The control model is deliberate: agents may draft, extract, compare and recommend, but they never approve their own work. Material conflicts, changed sources and publication gates stay with a person. **Approve all** in the Overview review queue approves every item that needs no choice in one batch. Conflicting figures always stay open: approving one means choosing a value, which a batch cannot do for you. Batch decisions are recorded as untimed, so they never count as zero review time.
+
+### How figures are validated
+
+Two readers feed the conflict check. Figures stated in prose ("Group revenues reached €152,180 million") are read with their currency (€, £, $), scale and sign; figures in each report's own KPI table are read by the KPI dictionary, which also fills the visual report. Every claim that reports a headline KPI (revenue, EBIT, operating margin, net profit, deliveries, BEV deliveries) is tagged with it, and all statements of one KPI for one company and year are compared on a normalised value (money in millions). Any spread above 2.5% becomes a review item listing every stated value, so "€120.0 billion" and "€98,000 million" conflict, while a sub-metric such as automotive revenues or EBITDA margin never overrides the headline figure. Adjusted and reported figures are treated as different measures: a statement is compared with the report's headline figure only when both are the same variant. The reviewer's choice is what the report shows.
+
+### Evidence coverage
+
+Analysis takes evidence for each research theme company by company, so one company with more text cannot crowd out the others. Themes with no evidence, overall or for some companies, appear as report caveats and in the run metrics; a theme with no evidence at all raises a review item before delivery. The Research Planner uses the same coverage for readiness, and survey responses for demand.
 
 ### Optional LLM analysis (OpenAI or Gemini)
 

@@ -65,6 +65,18 @@ test("the pipeline flags exactly the planted conflicts, and resolving them compl
   await runPipeline(project.id);
   let result = getProject(project.id)!;
   assert.equal(result.status, "review");
+
+  // Every figure the report reads from a KPI table is also a claim, so it takes part in the conflict check.
+  const { queryAll } = await import("../lib/db");
+  const { extractKpis } = await import("../lib/kpis");
+  const { extractPdfText } = await import("../lib/ingest");
+  const claims = queryAll<{ company: string; year: number; kpi: string | null; currency: string | null }>("SELECT company,year,kpi,currency FROM claims WHERE project_id=?", project.id);
+  for (const doc of truth.documents) {
+    const keys = extractKpis((await extractPdfText(pdf(doc.file))).text).map(k => k.key).filter(key => key !== "bev_share");
+    for (const key of keys) assert.ok(claims.some(c => c.company === doc.company && c.year === doc.year && c.kpi === key), `${doc.file}: no claim for ${key}`);
+  }
+  assert.ok(claims.filter(c => c.company === "JLR").length >= 8, "JLR figures should be checked too");
+  assert.ok(claims.some(c => c.currency === "£"));
   const conflicts = result.workItems.filter(w => w.type === "metric_conflict");
   type Option = { id: string; company: string; year: number; metric: string; value: number };
   const matches = (c: Conflict, options: Option[]) => options.every(o => o.company === c.company && o.year === c.year) && options.map(o => o.value).sort().join() === [c.correct, c.planted].sort().join();
@@ -75,6 +87,7 @@ test("the pipeline flags exactly the planted conflicts, and resolving them compl
     assert.equal(item.priority, gap > 0.1 ? "high" : "medium", `${planted.company} priority`);
   }
   assert.equal(conflicts.length, truth.conflicts.length, `unplanned conflicts: ${conflicts.map(w => w.title).join("; ")}`);
+  assert.deepEqual(conflicts.map(w => w.payload.kpi).sort(), ["bev_deliveries", "ebit", "revenue"], "each conflict names the KPI it decides");
 
   for (const item of result.workItems.filter(w => w.status === "open")) {
     const options = (item.payload.options || []) as Option[];

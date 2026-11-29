@@ -4,7 +4,9 @@
  * phrasing carries a definition label; differing definitions become comparability caveats in the report.
  * Rule-based and tuned to the sample reports; real filings need more phrasings (roadmap). Pure: no database access.
  */
-export type KpiKey = "revenue" | "ebit" | "operating_margin" | "net_profit" | "deliveries" | "bev_deliveries" | "bev_share";
+import type { ClaimKind } from "./text";
+
+export type KpiKey ="revenue" | "ebit" | "operating_margin" | "net_profit" | "deliveries" | "bev_deliveries" | "bev_share";
 export type KpiUnit = "money" | "%" | "units";
 export type KpiDef = { key: KpiKey; label: string; unit: KpiUnit; derived?: boolean };
 export type ExtractedKpi = { key: KpiKey; value: number; currency?: "€" | "£"; definition: string; quote: string; page: number };
@@ -84,17 +86,41 @@ export function extractKpis(text: string): ExtractedKpi[] {
   return found;
 }
 
-/** Maps a claim's metric label (for example a conflict's "Group revenues") to the KPI it reports, if any. */
-export function kpiForMetric(label: string): KpiKey | null {
-  const l = label.toLowerCase();
-  if (/battery-electric|fully electric|\bbev\b/.test(l)) return /share/.test(l) ? "bev_share" : "bev_deliveries";
-  if (/margin|return on sales/.test(l)) return "operating_margin";
-  if (/operating profit|\bebit\b/.test(l)) return "ebit";
-  if (/net profit|profit after tax/.test(l)) return "net_profit";
-  if (/revenue/.test(l) && !/segment|regional|division/.test(l)) return "revenue";
-  if (/deliveries|unit sales|wholesales/.test(l)) return "deliveries";
-  return null;
+/** Words that qualify a headline figure without changing what it measures ("Adjusted Group EBIT" is still EBIT). */
+const NEUTRAL_WORDS = new Set(["a", "an", "the", "to", "in", "with", "and", "while", "corresponding", "group", "consolidated", "total", "adjusted", "reported", "overall", "full-year", "annual"]);
+
+/**
+ * What remains of a label after the neutral words must be exactly one of these terms. Anything else, such as
+ * "automotive revenues", "revenue growth" or "ebitda margin", is a different measure. "automotive" is allowed only
+ * where the dictionary itself reports an automotive figure: the margin and the deliveries.
+ */
+const KPI_TERMS: Array<{ key: Exclude<KpiKey, "bev_share">; kind: ClaimKind; term: RegExp }> = [
+  { key: "revenue", kind: "money", term: /^(sales )?revenues?$/ },
+  { key: "ebit", kind: "money", term: /^(ebit|operating profit|operating result)$/ },
+  { key: "net_profit", kind: "money", term: /^(net profit|net income|profit after tax)$/ },
+  { key: "operating_margin", kind: "%", term: /^(automotive )?(ebit margin|operating margin|(operating )?return on sales)$/ },
+  { key: "deliveries", kind: "units", term: /^(automotive |customer |vehicle )?deliveries$|^unit sales$|^wholesales$/ },
+  { key: "bev_deliveries", kind: "units", term: /^(battery-electric|fully electric|bev)( passenger)?( cars?| vehicles?)? deliveries$/ },
+];
+
+/** True when a label or KPI definition names the adjusted variant of a measure ("Adjusted group EBIT"). */
+export const isAdjusted = (label: string): boolean => /\badjusted\b/i.test(label);
+
+/**
+ * The headline KPI a claim reports, or null. Strict on purpose: a claim mapped here is compared with, and can override,
+ * the figure in the report, so a sub-metric must never land on a headline KPI. The claim's kind must match the KPI's.
+ *
+ * An adjusted figure and the plain (reported) one are different measures. `adjustedHeadline` says which of the two the
+ * report's own headline figure is, and only statements of that same variant map to the KPI.
+ */
+export function kpiForMetric(label: string, kind: ClaimKind, adjustedHeadline = false): Exclude<KpiKey, "bev_share"> | null {
+  if (isAdjusted(label) !== adjustedHeadline) return null;
+  const core = label.toLowerCase().split(/\s+/).filter(word => word && !NEUTRAL_WORDS.has(word)).join(" ");
+  return KPI_TERMS.find(entry => entry.kind === kind && entry.term.test(core))?.key ?? null;
 }
+
+/** The claim unit used for a KPI's dictionary value: money is in millions. */
+export const claimUnitFor = (unit: KpiUnit) => unit === "money" ? "million" : unit;
 
 export function formatKpi(value: number | null, unit: KpiUnit, currency?: string): string {
   if (value === null) return "—";

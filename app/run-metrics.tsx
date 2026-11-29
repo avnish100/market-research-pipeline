@@ -2,6 +2,7 @@
 
 import { FormEvent } from "react";
 import { formatDuration, share } from "@/lib/metrics";
+import { gapLines } from "@/lib/themes";
 import type { ProjectDetail } from "@/lib/types";
 
 export default function RunMetricsCard({ project, busy, onSaveBaseline }: { project: ProjectDetail; busy: boolean; onSaveBaseline: (minutes: number | null) => void }) {
@@ -19,6 +20,7 @@ export default function RunMetricsCard({ project, busy, onSaveBaseline }: { proj
     ["Insights with valid evidence links", share(m.traceableInsights, m.insights)],
     ["LLM insights dropped for invalid citations", m.droppedInsights === null ? "n/a (offline analyst)" : `${m.droppedInsights}${m.removedCitations ? ` · ${m.removedCitations} invalid citation ids removed` : ""}`],
     ["Analyst", m.analyst || "—"],
+    ["Evidence gaps", gapLines(m.gaps).join(" ") || "None"],
   ];
   return <section className="panel run-metrics">
     <div className="panel-title"><div><small>RUN METRICS</small><h2>Speed, quality and oversight</h2></div></div>
