@@ -179,8 +179,10 @@ export function getProject(id: string): ProjectDetail | null {
   const run = json<RunRecord>(get<{ run_metrics: string | null }>("SELECT run_metrics FROM projects WHERE id=?", id)?.run_metrics ?? null);
   const metrics = buildMetrics({ run, baselineMinutes: project.baseline_minutes ?? null, analyst: project.analyst ?? null, documents: documents.length, passages: stats.cleanEvidence, claims: stats.numericClaims, workItems, insights,
     evidenceIds: new Set(all<{ id: string }>("SELECT id FROM evidence WHERE project_id=?", id).map(x => x.id)) });
-  // A report is stale when a source was added after it was generated: it has not seen that source yet.
-  const stale = Boolean(report && documents.some(doc => doc.created_at > report.created_at));
+  // Stale: a source was added after the last run started, so the run (and any report built from it, even one delivered
+  // after review) has not processed it. Compared with the run start, not the report time, to cover uploads during review.
+  const runStart = run?.stages.collect?.startedAt;
+  const stale = Boolean(runStart && documents.some(doc => doc.created_at > runStart));
   return { ...project, documents, workItems, insights, report, stale, stats, metrics };
 }
 

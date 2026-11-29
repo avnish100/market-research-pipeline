@@ -43,7 +43,7 @@ export default async function ReportPage({ params }: Props) {
       </div>
     </header>
 
-    {data.stale ? <div className="rp-banner">Sources were added after this report was generated. Rerun the pipeline to include them.</div>
+    {data.stale ? <div className="rp-banner">Sources were added after the last pipeline run, so they are not in this report yet. Rerun the pipeline to include them.</div>
       : !data.humanValidated && <div className="rp-banner">This report is a draft. Figures with open review items are not final until a reviewer resolves them in the workspace.</div>}
 
     <section className="rp-cards rp-block">

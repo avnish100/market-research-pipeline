@@ -103,6 +103,22 @@ test("a saved draft gives way to a report regenerated after it", async () => {
   assert.match(after.content, /^# Draft freshness/);
 });
 
+test("a run with no coverage record never reads as fully ready", async () => {
+  const { createProject, addDocument, execute, queryAll } = await import("../lib/db");
+  const { runPipeline } = await import("../lib/pipeline");
+  const { generatePlan } = await import("../lib/research");
+  const project = createProject({ name: "No coverage record", objective: "Plan from a run that recorded no coverage.", geography: "Europe" });
+  addDocument({ projectId: project.id, company: "Alpha Motors", year: 2024, filename: "a.pdf", path: "a.pdf", pages: 10, text: common });
+  await runPipeline(project.id);
+  // An interrupted run, or one from before coverage was recorded: evidence exists, but no gaps were stored.
+  execute("UPDATE projects SET run_metrics=? WHERE id=?", JSON.stringify({ stages: {} }), project.id);
+  generatePlan(project.id);
+  const topics = queryAll<{ readiness: number }>("SELECT readiness FROM research_topics WHERE project_id=?", project.id);
+  assert.equal(topics.length, 7);
+  assert.ok(topics.every(t => t.readiness === 0), JSON.stringify(topics));
+  assert.equal(queryAll("SELECT id FROM collection_tasks WHERE project_id=?", project.id).length, 7);
+});
+
 test("file evidence is versioned and private URL ingestion is blocked", async () => {
   const { createProject, queryOne } = await import("../lib/db");
   const { ingestFileSource, ingestUrl } = await import("../lib/research");

@@ -182,6 +182,29 @@ test("a negative and a positive margin conflict", async () => {
   assert.equal(conflicts.length, 1);
 });
 
+test("a document uploaded while a run waits for review keeps the report from reading as validated", async () => {
+  const { createProject, addDocument, getProject } = await import("../lib/db");
+  const { runPipeline, resolveWorkItem } = await import("../lib/pipeline");
+  const { buildReportData } = await import("../lib/report-data");
+  const { publishSnapshot } = await import("../lib/research");
+  const project = createProject({ name: "Upload during review", objective: "A source added mid-review was never processed.", geography: "Europe" });
+  const filler = "Electric vehicle demand grew while battery investment supported electrification across the passenger cars segment. ".repeat(10);
+  addDocument({ projectId: project.id, company: "Gamma Cars", year: 2024, filename: "g.pdf", path: "g.pdf", pages: 10, text: `Group revenue reached EUR 120.5 billion. ${filler} Later, group revenue reached EUR 98.7 billion. ${filler}` });
+  await runPipeline(project.id);
+  assert.equal(getProject(project.id)!.status, "review");
+  await new Promise(resolve => setTimeout(resolve, 5));
+  addDocument({ projectId: project.id, company: "Late Motors", year: 2024, filename: "late.pdf", path: "late.pdf", pages: 2, text: `Group Revenues (€ million) 77,000 in the key figures. ${filler}` });
+  for (const item of getProject(project.id)!.workItems.filter(w => w.status === "open")) {
+    const options = (item.payload.options || []) as Array<{ id: string }>;
+    await resolveWorkItem(project.id, item.id, { action: "approve", selectedClaimId: options[0]?.id });
+  }
+  const after = getProject(project.id)!;
+  assert.equal(after.status, "complete");
+  assert.equal(after.stale, true, "the late document was never processed");
+  assert.equal(buildReportData(project.id)!.humanValidated, false);
+  assert.throws(() => publishSnapshot(project.id, "# Report\n\nContent long enough."), /Rerun the pipeline before publishing/);
+});
+
 test("resolving an item on a project that never ran does not create a report", async () => {
   const { createProject, execute, getProject } = await import("../lib/db");
   const { resolveWorkItem } = await import("../lib/pipeline");

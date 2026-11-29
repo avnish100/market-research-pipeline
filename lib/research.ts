@@ -181,8 +181,10 @@ export function generatePlan(projectId: string) {
   const timestamp = now();
   const project = queryOne<{ objective: string; run_metrics: string | null }>("SELECT objective,run_metrics FROM projects WHERE id=?", projectId);
   const companies = queryAll<{ company: string }>("SELECT DISTINCT company FROM documents WHERE project_id=?", projectId).map(x => x.company).sort((a, b) => a.localeCompare(b));
-  const analysed = Boolean(queryOne("SELECT id FROM evidence WHERE project_id=? AND is_noise=0 LIMIT 1", projectId));
-  const gaps = parse<RunRecord>(project?.run_metrics ?? null, { stages: {} }).gaps ?? [];
+  // Coverage is known only once a run's analysis recorded it. A run that predates coverage recording, is still in
+  // progress or failed early has no gap list, and must not read as "fully covered".
+  const recordedGaps = parse<RunRecord>(project?.run_metrics ?? null, { stages: {} }).gaps;
+  const analysed = recordedGaps !== undefined, gaps = recordedGaps ?? [];
   const demand = themeDemand(projectId);
   transaction(() => {
     execute("DELETE FROM collection_tasks WHERE project_id=?", projectId);
@@ -235,7 +237,7 @@ export function saveDraft(projectId: string, content: string): void {
 export function publishSnapshot(projectId: string, content: string): number {
   const project = getProject(projectId);
   if (!project || project.status !== "complete" || project.stats.openReviews > 0) throw new PublicationBlockedError("Run the pipeline and resolve every review item before publishing.");
-  if (project.stale) throw new PublicationBlockedError("Sources were added after this report was generated. Rerun the pipeline before publishing.");
+  if (project.stale) throw new PublicationBlockedError("Sources were added after the last pipeline run, so they are not in this report yet. Rerun the pipeline before publishing.");
   const version = Number(queryOne<{ n: number }>("SELECT COALESCE(MAX(version),0)+1 n FROM publication_snapshots WHERE project_id=?", projectId)?.n || 1);
   execute("INSERT INTO publication_snapshots (id,project_id,version,content,created_at) VALUES (?,?,?,?,?)", crypto.randomUUID(), projectId, version, content, now());
   audit(projectId, "report.published", "publication", null, `Snapshot v${version}`);
