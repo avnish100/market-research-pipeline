@@ -103,11 +103,18 @@ const KPI_TERMS: Array<{ key: Exclude<KpiKey, "bev_share">; kind: ClaimKind; ter
   { key: "bev_deliveries", kind: "units", term: /^(battery-electric|fully electric|bev)( passenger)?( cars?| vehicles?)? deliveries$/ },
 ];
 
+/** True when a label or KPI definition names the adjusted variant of a measure ("Adjusted group EBIT"). */
+export const isAdjusted = (label: string): boolean => /\badjusted\b/i.test(label);
+
 /**
  * The headline KPI a claim reports, or null. Strict on purpose: a claim mapped here is compared with, and can override,
  * the figure in the report, so a sub-metric must never land on a headline KPI. The claim's kind must match the KPI's.
+ *
+ * An adjusted figure and the plain (reported) one are different measures. `adjustedHeadline` says which of the two the
+ * report's own headline figure is, and only statements of that same variant map to the KPI.
  */
-export function kpiForMetric(label: string, kind: ClaimKind): Exclude<KpiKey, "bev_share"> | null {
+export function kpiForMetric(label: string, kind: ClaimKind, adjustedHeadline = false): Exclude<KpiKey, "bev_share"> | null {
+  if (isAdjusted(label) !== adjustedHeadline) return null;
   const core = label.toLowerCase().split(/\s+/).filter(word => word && !NEUTRAL_WORDS.has(word)).join(" ");
   return KPI_TERMS.find(entry => entry.kind === kind && entry.term.test(core))?.key ?? null;
 }

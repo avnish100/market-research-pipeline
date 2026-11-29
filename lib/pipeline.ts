@@ -1,7 +1,7 @@
 import OpenAI from "openai";
 import { execute, queryAll, queryOne, touchProject, transaction } from "./db";
 import { extractNumericClaims, fingerprint, isNoise, isTabular, normalizeText, similarity, splitEvidence } from "./text";
-import { KPIS, claimUnitFor, extractKpis, kpiForMetric } from "./kpis";
+import { KPIS, claimUnitFor, extractKpis, isAdjusted, kpiForMetric } from "./kpis";
 import { parseJsonReply, resolveLlm, type LlmConfig } from "./llm";
 import type { RunRecord, Stage } from "./types";
 import { THEMES, gapLines, rankByCompany, roundRobin, themeGaps } from "./themes";
@@ -120,12 +120,18 @@ function validate(projectId: string, documents: SourceDocument[]) {
     execute(`INSERT INTO claims (id,project_id,evidence_id,company,metric,value,unit,year,confidence,kpi,currency,base_value) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       crypto.randomUUID(), projectId, row.id, row.company, claim.metric, claim.value, claim.unit, row.year, confidence, claim.kpi, claim.currency, claim.baseValue);
   transaction(() => {
-    for (const row of evidence) {
-      for (const claim of extractNumericClaims(row.content)) insert(row, { ...claim, kpi: kpiForMetric(claim.metric, claim.kind) }, 0.78);
-    }
     for (const doc of documents) {
       const passages = evidence.filter(row => row.document_id === doc.id);
-      for (const kpi of extractKpis(doc.raw_text)) {
+      const headline = extractKpis(doc.raw_text);
+      // Which KPIs this report states as adjusted figures: a prose statement must be of the same variant to be compared.
+      const adjusted = new Set(headline.filter(kpi => isAdjusted(kpi.definition)).map(kpi => kpi.key));
+      for (const row of passages) {
+        for (const claim of extractNumericClaims(row.content)) {
+          const variant = isAdjusted(claim.metric), kpi = kpiForMetric(claim.metric, claim.kind, variant);
+          insert(row, { ...claim, kpi: kpi && adjusted.has(kpi) === variant ? kpi : null }, 0.78);
+        }
+      }
+      for (const kpi of headline) {
         const def = KPIS.find(k => k.key === kpi.key)!;
         if (def.derived) continue;
         const quote = normalizeText(kpi.quote), passage = passages.find(row => row.content.includes(quote));

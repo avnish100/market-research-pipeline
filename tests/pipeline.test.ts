@@ -177,6 +177,18 @@ test("a prose figure that contradicts the KPI table is flagged", async () => {
   assert.deepEqual((conflicts[0].payload.options as Array<{ value: number }>).map(x => x.value).sort((a, b) => a - b), [134600, 152180]);
 });
 
+test("a reported figure is not compared with the adjusted figure the report uses", async () => {
+  const table = "EBIT — Adjusted (€ million) 16,780 in the key figures table.";
+  // Reported and adjusted EBIT are different measures, so stating both is not a contradiction.
+  assert.deepEqual((await conflictsFor(table, "Reported EBIT was €16,210 million after one-off items.")).conflicts, []);
+  assert.deepEqual((await conflictsFor(table, "EBIT was €16,210 million after one-off items.")).conflicts, []);
+  // The same measure stated twice with different values still is.
+  const { conflicts } = await conflictsFor(table, "Adjusted EBIT was €15,000 million in the outlook section.");
+  assert.deepEqual(conflicts.map(c => c.payload.values), [[15000, 16780]]);
+  // Without an adjusted headline figure, an adjusted statement does not contradict the plain one.
+  assert.deepEqual((await conflictsFor("EBIT was €16,210 million in the year.", "Adjusted EBIT was €16,780 million in the year.")).conflicts, []);
+});
+
 test("a negative and a positive margin conflict", async () => {
   const { conflicts } = await conflictsFor("Operating margin was -2.5% in the year.", "In the segment report, operating margin was 2.5% overall.");
   assert.equal(conflicts.length, 1);
