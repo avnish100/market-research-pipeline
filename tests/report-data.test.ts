@@ -35,6 +35,15 @@ test("the KPI dictionary reads every keyed ground-truth figure from the sample r
   assert.equal(extractKpis("Battery Electric Vehicles (BEV) 100 -- 1 of 2 -- Total Automotive Deliveries 1,000").find(k => k.key === "deliveries")!.page, 2);
 });
 
+test("a reviewer's choice supersedes only the passages that stated another value", async () => {
+  const { supersededNotes } = await import("../lib/review-text");
+  const option = (id: string, evidence_id: string, value: number) => ({ id, evidence_id, company: "BMW", year: 2024, metric: "Group revenues", value, unit: "million" });
+  const notes = supersededNotes([{ type: "metric_conflict", status: "approved",
+    payload: { kpi: "revenue", options: [option("c1", "aaaaaaaa-1", 152180), option("c2", "bbbbbbbb-2", 134600)] }, decision: { action: "approve", selectedClaimId: "c1" } }]);
+  assert.deepEqual([...notes.keys()], ["bbbbbbbb-2"]);
+  assert.match(notes.get("bbbbbbbb-2")!, /reviewer-validated value is 152180 million/);
+});
+
 test("maps labels to KPIs and themes, and formats changes", () => {
   const labels: Array<[string, ClaimKind, string | null]> = [
     ["Group revenues", "money", "revenue"], ["with consolidated revenues", "money", "revenue"], ["Adjusted Group EBIT", "money", "ebit"],

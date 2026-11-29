@@ -87,6 +87,7 @@ test("the pipeline flags exactly the planted conflicts, and resolving them compl
     assert.equal(item.priority, gap > 0.1 ? "high" : "medium", `${planted.company} priority`);
   }
   assert.equal(conflicts.length, truth.conflicts.length, `unplanned conflicts: ${conflicts.map(w => w.title).join("; ")}`);
+  assert.deepEqual(conflicts.map(w => w.payload.kpi).sort(), ["bev_deliveries", "ebit", "revenue"], "each conflict names the KPI it decides");
 
   for (const item of result.workItems.filter(w => w.status === "open")) {
     const options = (item.payload.options || []) as Option[];

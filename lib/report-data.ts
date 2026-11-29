@@ -3,7 +3,8 @@
  * documents, evidence, insights and review decisions; the sample ground truth is never read here.
  */
 import { getProject, queryAll } from "./db";
-import { KPIS, extractKpis, formatChange, formatKpi, kpiForMetric, pageAt, type ExtractedKpi, type KpiDef, type KpiKey } from "./kpis";
+import { KPIS, extractKpis, formatChange, formatKpi, pageAt, type ExtractedKpi, type KpiDef, type KpiKey } from "./kpis";
+import { supersededNotes } from "./review-text";
 import { normalizeText } from "./text";
 import { OTHER_THEME, THEMES, themeFor } from "./themes";
 import type { ProjectDetail, RunMetrics } from "./types";
@@ -20,14 +21,14 @@ export type ReportData = {
   years: number[]; companies: string[];
   tables: CompanyTable[]; cards: KpiCard[];
   charts: { growth: Bar[]; bevShare: Array<{ company: string; values: Record<number, number | null> }>; from: number; to: number } | null;
-  themes: Array<{ theme: string; insights: Array<{ title: string; body: string; confidence: number; sources: SourceRef[] }> }>;
+  themes: Array<{ theme: string; insights: Array<{ title: string; body: string; confidence: number; sources: SourceRef[]; corrections: string[] }> }>;
   caveats: string[];
   review: Array<{ title: string; status: string; choice?: string; note?: string; seconds?: number; carriedOver: boolean }>;
   metrics: RunMetrics;
 };
 
 type Doc = { id: string; company: string; year: number; filename: string; raw_text: string };
-type Option = { id: string; evidence_id: string; company: string; year: number; metric: string; value: number; unit: string };
+type Option = { id: string; evidence_id: string; company: string; year: number; metric: string; value: number; unit: string; base_value?: number | null };
 type Decision = { selectedClaimId?: string; note?: string; durationSeconds?: number; carriedOver?: boolean };
 
 /** Lower-cases a leading word for use mid-sentence, but leaves acronyms such as BEV or EBIT alone. */
@@ -50,13 +51,13 @@ export function buildReportData(projectId: string): ReportData | null {
 
   // Reviewer decisions on conflicting figures override or exclude the extracted value.
   const evidencePage = evidenceLocator(projectId, docs);
-  const decisions = new Map<string, { status: string; chosen?: Option; note?: string }>();
+  // Only conflicts that name a KPI decide a report figure; the pipeline sets that key, so no label guessing is needed.
+  const decisions = new Map<string, { status: string; chosen?: Option; options: number; note?: string }>();
   for (const item of project.workItems.filter(w => w.type === "metric_conflict" && w.status !== "open")) {
     const options = (item.payload.options || []) as Option[], decision = item.decision as Decision | null;
-    const unit = options[0]?.unit;
-    const key = options[0] && kpiForMetric(options[0].metric, unit === "%" ? "%" : /illion|^bn$|^mn$/.test(unit!) ? "money" : "units");
-    if (!key) continue;
-    decisions.set(`${options[0].company}|${options[0].year}|${key}`, { status: item.status, chosen: options.find(o => o.id === decision?.selectedClaimId), note: decision?.note });
+    const key = item.payload.kpi as KpiKey | undefined;
+    if (!key || !options[0]) continue;
+    decisions.set(`${options[0].company}|${options[0].year}|${key}`, { status: item.status, chosen: options.find(o => o.id === decision?.selectedClaimId), options: options.length, note: decision?.note });
   }
 
   const cell = (company: string, year: number, key: KpiKey): KpiCell => {
@@ -65,9 +66,10 @@ export function buildReportData(projectId: string): ReportData | null {
     if (decision?.status === "rejected") return { value: null, status: "excluded", definition: found?.kpi.definition, note: "Conflicting figures were excluded on review" };
     if (decision?.status === "approved" && decision.chosen) {
       const chosenSource = evidencePage(decision.chosen.evidence_id);
-      const differs = found && found.kpi.value !== decision.chosen.value;
-      return { value: decision.chosen.value, status: "validated", definition: found?.kpi.definition, source: chosenSource || source, ...(differs ? { tableValue: found!.kpi.value } : {}),
-        note: [`Reviewer selected ${decision.chosen.value.toLocaleString("en-US")} from two conflicting statements`, differs ? `the report table shows ${found!.kpi.value.toLocaleString("en-US")}` : "", decision.note].filter(Boolean).join("; ") };
+      const chosen = decision.chosen.base_value ?? decision.chosen.value; // In the KPI's unit: money in millions.
+      const differs = found && found.kpi.value !== chosen;
+      return { value: chosen, status: "validated", definition: found?.kpi.definition, source: chosenSource || source, ...(differs ? { tableValue: found!.kpi.value } : {}),
+        note: [`Reviewer selected ${chosen.toLocaleString("en-US")} from ${decision.options} conflicting statements`, differs ? `the report table shows ${found!.kpi.value.toLocaleString("en-US")}` : "", decision.note].filter(Boolean).join("; ") };
     }
     // A derived BEV share follows its inputs: excluded or reviewer-set BEV deliveries change it.
     if (key === "bev_share") {
@@ -110,9 +112,11 @@ export function buildReportData(projectId: string): ReportData | null {
 
   // Insights grouped by theme, in the pipeline's theme order, with readable source chips.
   const grouped = new Map<string, ReportData["themes"][number]["insights"]>();
+  const superseded = supersededNotes(project.workItems);
   for (const insight of project.insights) {
     const theme = themeFor(insight.category, insight.title);
-    grouped.set(theme, [...(grouped.get(theme) || []), { title: insight.title, body: insight.body, confidence: insight.confidence, sources: insight.evidence_ids.map(evidencePage).filter((x): x is SourceRef => Boolean(x)) }]);
+    const corrections = insight.evidence_ids.map(id => superseded.get(id)).filter((x): x is string => Boolean(x));
+    grouped.set(theme, [...(grouped.get(theme) || []), { title: insight.title, body: insight.body, confidence: insight.confidence, sources: insight.evidence_ids.map(evidencePage).filter((x): x is SourceRef => Boolean(x)), corrections }]);
   }
   const themes = [...THEMES.map(t => t.name), OTHER_THEME].filter(t => grouped.has(t)).map(theme => ({ theme, insights: grouped.get(theme)! }));
 

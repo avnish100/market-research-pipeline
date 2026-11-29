@@ -47,4 +47,21 @@ test("a rerun keeps decisions on unchanged conflicts and reopens changed ones", 
   await runPipeline(project.id);
   assert.equal(getProject(project.id)!.status, "review");
   assert.deepEqual(conflicts().map(x => [x.status, x.decision]), [["open", null]]);
+  assert.deepEqual((conflicts()[0].payload.options as Array<{ value: number }>).map(x => x.value).sort((a, b) => a - b), [75.2, 98.7, 120.5], "every stated value is offered");
+});
+
+test("a decision stored before KPI keys existed reopens instead of breaking the run", async () => {
+  const { createProject, addDocument, execute, getProject } = await import("../lib/db");
+  const { runPipeline } = await import("../lib/pipeline");
+  const project = createProject({ name: "Old decision", objective: "Check an old-format conflict decision.", geography: "Europe" });
+  addDocument({ projectId: project.id, company: "Gamma", year: 2024, filename: "g.pdf", path: "g.pdf", pages: 10, text: report("98.7") });
+  addDocument({ projectId: project.id, company: "Delta", year: 2024, filename: "d.pdf", path: "d.pdf", pages: 10, text: `Market share strengthened the competitive position. ${filler}` });
+  // The payload shape written by the previous release: no kpi, no base_value, raw values.
+  const old = (id: string, value: number) => ({ id, evidence_id: "e-old", company: "Gamma", metric: "Group revenues", value, unit: "billion", year: 2024 });
+  execute("INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,decision,created_at,resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    crypto.randomUUID(), project.id, "metric_conflict", "Gamma: conflicting Group revenues values", "Old item", "high", "approved",
+    JSON.stringify({ options: [old("a", 120.5), old("b", 98.7)], values: [98.7, 120.5] }), JSON.stringify({ action: "approve", selectedClaimId: "b" }), new Date().toISOString(), new Date().toISOString());
+  await runPipeline(project.id);
+  const items = getProject(project.id)!.workItems.filter(x => x.type === "metric_conflict");
+  assert.deepEqual(items.map(x => x.status), ["open"]);
 });

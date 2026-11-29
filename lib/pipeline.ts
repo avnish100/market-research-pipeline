@@ -8,8 +8,9 @@ import { THEMES } from "./themes";
 
 type SourceDocument = { id: string; company: string; year: number; raw_text: string; pages: number };
 type Evidence = { id: string; document_id: string; content: string; confidence: number; company: string; year: number };
-type Claim = { id: string; evidence_id: string; company: string; metric: string; value: number; unit: string; year: number };
-type ConflictPayload = { options: Claim[]; values?: number[] };
+/** kpi, currency and base_value are absent from conflict payloads written before KPI keys existed. */
+type Claim = { id: string; evidence_id: string; company: string; metric: string; value: number; unit: string; year: number; kpi?: string | null; currency?: string | null; base_value?: number | null };
+type ConflictPayload = { kpi?: string; options: Claim[]; values?: number[] };
 type ResolvedConflict = { status: "approved" | "rejected"; payload: string; decision: string | null; resolved_at: string | null };
 type ReviewDecision = { action: "approve" | "reject"; selectedClaimId?: string; note?: string; durationSeconds?: number };
 type CitationCounts = { droppedInsights: number; removedCitations: number };
@@ -136,40 +137,81 @@ function validate(projectId: string, documents: SourceDocument[]) {
   findConflicts(projectId);
 }
 
+/** Above this relative spread two statements of one figure disagree; above HIGH_PRIORITY_SPREAD the item is high priority. */
+const CONFLICT_SPREAD = 0.025, HIGH_PRIORITY_SPREAD = 0.1;
+/** Prose labels this similar are treated as the same metric when a claim reports no headline KPI. */
+const LABEL_SIMILARITY = 0.55;
+
+const baseOf = (claim: Claim) => claim.base_value ?? claim.value;
+const kindOf = (claim: Claim) => claim.unit === "%" ? "%" : /illion|^bn$|^mn$/.test(claim.unit) ? "money" : "units";
+const spread = (values: number[]) => (Math.max(...values) - Math.min(...values)) / Math.max(Math.abs(Math.max(...values)), Math.abs(Math.min(...values)), 1);
+const distinct = (values: number[]) => [...new Set(values)].sort((x, y) => x - y);
+const figure = (claim: Claim) => `${claim.value} ${claim.unit}`;
+
+/**
+ * Flags figures that the sources state differently. Claims that report a headline KPI are grouped by company, year and
+ * KPI and compared on their normalised value, so "€120.0 billion" and "€98,000 million" for revenue conflict, and every
+ * distinct value becomes an option. Other claims keep the pairwise label-similarity check, within one kind of measure
+ * and, where both state one, one currency. Earlier reviewer decisions carry over while the set of values is unchanged.
+ */
 function findConflicts(projectId: string) {
-  const claims = queryAll<Claim & { kpi: string | null }>("SELECT id,evidence_id,company,metric,value,unit,year,kpi FROM claims WHERE project_id=?", projectId);
+  const claims = queryAll<Claim>("SELECT id,evidence_id,company,metric,value,unit,year,kpi,currency,base_value FROM claims WHERE project_id=?", projectId);
   const earlier = new Map<string, ResolvedConflict>();
   for (const row of queryAll<ResolvedConflict>("SELECT status,payload,decision,resolved_at FROM work_items WHERE project_id=? AND type='metric_conflict' AND status<>'open'", projectId)) {
-    const { options, values } = JSON.parse(row.payload) as ConflictPayload;
-    earlier.set(conflictSignature(options[0], values || distinct(options.map(x => x.value))), row);
+    const payload = JSON.parse(row.payload) as ConflictPayload;
+    earlier.set(signatureOf(payload), row);
   }
-  const created = new Set<string>();
+  const conflicts = [...kpiConflicts(claims), ...labelConflicts(claims.filter(c => !c.kpi))];
   transaction(() => {
-  execute("DELETE FROM work_items WHERE project_id=? AND type='metric_conflict'", projectId);
-  for (let i = 0; i < claims.length; i++) for (let j = i + 1; j < claims.length; j++) {
-    const a = claims[i], b = claims[j];
-    if (a.company !== b.company || a.year !== b.year || a.unit !== b.unit || similarity(a.metric, b.metric) < 0.55) continue;
-    if (a.kpi && b.kpi && a.kpi !== b.kpi) continue; // Claims that report different KPIs are never the same figure.
-    const delta = Math.abs(a.value - b.value) / Math.max(Math.abs(a.value), Math.abs(b.value), 1);
-    const key = [a.company, a.year, a.metric.toLowerCase().slice(0, 18)].join("|");
-    if (delta > 0.025 && !created.has(key)) {
-      created.add(key);
-      // Every value reported for this metric, so that a newly added figure reopens the review.
-      const values = distinct(claims.filter(c => c.company === a.company && c.year === a.year && c.unit === a.unit && Math.max(similarity(c.metric, a.metric), similarity(c.metric, b.metric)) >= 0.55).map(c => c.value));
-      const carried = carryOver(earlier.get(conflictSignature(a, values)), [a, b]);
+    execute("DELETE FROM work_items WHERE project_id=? AND type='metric_conflict'", projectId);
+    for (const { title, payload } of conflicts) {
+      const carried = carryOver(earlier.get(signatureOf(payload)), payload.options);
+      const first = payload.options[0];
       execute(`INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,decision,created_at,resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-        crypto.randomUUID(), projectId, "metric_conflict", `${a.company}: conflicting ${a.metric.trim()} values`,
-        `Two source passages report ${a.value} ${a.unit} and ${b.value} ${b.unit} for ${a.year}. Select the value that should be used in the report.`,
-        delta > 0.1 ? "high" : "medium", carried?.status || "open", JSON.stringify({ options: [a, b], values }), carried?.decision || null, new Date().toISOString(), carried?.resolvedAt || null);
+        crypto.randomUUID(), projectId, "metric_conflict", title,
+        `Source passages report ${payload.options.map(figure).join(", ")} for ${first.year}. Select the value that should be used in the report.`,
+        spread(payload.values!) > HIGH_PRIORITY_SPREAD ? "high" : "medium", carried?.status || "open", JSON.stringify(payload), carried?.decision || null, new Date().toISOString(), carried?.resolvedAt || null);
     }
-  }
   });
 }
 
-const distinct = (values: number[]) => [...new Set(values)].sort((x, y) => x - y);
+type FoundConflict = { title: string; payload: ConflictPayload & { values: number[] } };
 
-function conflictSignature(claim: Claim, values: number[]): string {
-  return JSON.stringify([claim.company, claim.year, claim.unit, claim.metric.trim().toLowerCase(), values]);
+function kpiConflicts(claims: Claim[]): FoundConflict[] {
+  const groups = new Map<string, Claim[]>();
+  for (const claim of claims.filter(c => c.kpi)) {
+    const key = [claim.company, claim.year, claim.kpi].join("|");
+    groups.set(key, [...(groups.get(key) || []), claim]);
+  }
+  return [...groups.values()].flatMap(group => {
+    const values = distinct(group.map(baseOf));
+    if (values.length < 2 || spread(values) <= CONFLICT_SPREAD) return [];
+    const options = values.map(value => group.find(c => baseOf(c) === value)!);
+    const label = KPIS.find(k => k.key === group[0].kpi)?.label ?? group[0].metric;
+    return [{ title: `${group[0].company}: conflicting ${label.toLowerCase()} values`, payload: { kpi: group[0].kpi!, options, values } }];
+  });
+}
+
+function labelConflicts(claims: Claim[]): FoundConflict[] {
+  const found: FoundConflict[] = [], created = new Set<string>();
+  const comparable = (a: Claim, b: Claim) => a.company === b.company && a.year === b.year && kindOf(a) === kindOf(b)
+    && (!a.currency || !b.currency || a.currency === b.currency) && similarity(a.metric, b.metric) >= LABEL_SIMILARITY;
+  for (let i = 0; i < claims.length; i++) for (let j = i + 1; j < claims.length; j++) {
+    const a = claims[i], b = claims[j], key = [a.company, a.year, a.metric.toLowerCase().slice(0, 18)].join("|");
+    if (!comparable(a, b) || spread([baseOf(a), baseOf(b)]) <= CONFLICT_SPREAD || created.has(key)) continue;
+    created.add(key);
+    // Every value reported for this metric, so that a newly added figure reopens the review.
+    const values = distinct(claims.filter(c => c === a || c === b || comparable(c, a) || comparable(c, b)).map(baseOf));
+    found.push({ title: `${a.company}: conflicting ${a.metric.trim()} values`, payload: { options: [a, b], values } });
+  }
+  return found;
+}
+
+/** Identifies "the same conflict" across runs: KPI conflicts by KPI, others by their first label. */
+function signatureOf(payload: ConflictPayload): string {
+  const first = payload.options[0], values = payload.values || distinct(payload.options.map(baseOf));
+  return payload.kpi ? JSON.stringify([first.company, first.year, "kpi", payload.kpi, values])
+    : JSON.stringify([first.company, first.year, kindOf(first), first.metric.trim().toLowerCase(), values]);
 }
 
 /** Re-applies an earlier reviewer decision to the same conflict, pointing it at the new run's claim ids. */
@@ -178,7 +220,7 @@ function carryOver(previous: ResolvedConflict | undefined, options: Claim[]) {
   const decision = JSON.parse(previous.decision) as ReviewDecision & { carriedOver?: boolean };
   if (previous.status === "approved") {
     const before = (JSON.parse(previous.payload) as ConflictPayload).options.find(x => x.id === decision.selectedClaimId);
-    const now = options.find(x => x.value === before?.value);
+    const now = before && options.find(x => baseOf(x) === baseOf(before));
     if (!now) return null;
     decision.selectedClaimId = now.id;
   }

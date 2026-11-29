@@ -1,11 +1,12 @@
 import { getProject, queryAll, queryOne } from "./db";
 import { formatDuration, share } from "./metrics";
+import { evidenceRef as ref, supersededNotes } from "./review-text";
+import type { WorkItem } from "./types";
 
 type ClaimOption = { id: string; evidence_id: string; company: string; metric: string; value: number; unit: string; year: number };
 type Decision = { action: "approve" | "reject"; selectedClaimId?: string; note?: string; carriedOver?: boolean };
 type Resolution = { title: string; status: string; selected: ClaimOption | null; alternatives: ClaimOption[]; note?: string };
 
-const ref = (id: string) => `E-${id.slice(0, 8)}`;
 const figure = (claim: ClaimOption) => `${claim.value} ${claim.unit}`;
 
 export function buildReport(projectId: string): string {
@@ -26,13 +27,7 @@ export function buildReport(projectId: string): string {
     byRow.set(x, resolution);
     return resolution;
   });
-  const superseded = new Map<string, string>();
-  for (const r of resolutions) for (const alt of r.alternatives) {
-    const correction = r.selected
-      ? `passage ${ref(alt.evidence_id)} reports ${alt.metric.trim()} as ${figure(alt)}; reviewer-validated value is ${figure(r.selected)}`
-      : `passage ${ref(alt.evidence_id)} reports ${alt.metric.trim()} as ${figure(alt)}; this figure was excluded on review`;
-    superseded.set(alt.evidence_id, [superseded.get(alt.evidence_id), correction].filter(Boolean).join("; "));
-  }
+  const superseded = supersededNotes(decisions.map(x => ({ type: x.type, status: x.status as WorkItem["status"], payload: JSON.parse(x.payload) as Record<string, unknown>, decision: x.decision ? JSON.parse(x.decision) as Record<string, unknown> : null })));
 
   const sections = new Map<string, typeof insights>();
   for (const insight of insights) sections.set(insight.category, [...(sections.get(insight.category) || []), insight]);

@@ -133,6 +133,49 @@ test("a KPI in a passage marked as noise is not a claim, but the report still sh
   assert.deepEqual([cell.status, cell.value], ["extracted", 152180]);
 });
 
+const conflictsFor = async (...texts: string[]) => {
+  const { createProject, addDocument, getProject } = await import("../lib/db");
+  const { runPipeline } = await import("../lib/pipeline");
+  const project = createProject({ name: "Conflict rules", objective: "Check which statements conflict.", geography: "Europe" });
+  const filler = "Electric vehicle demand grew while battery investment supported electrification across the passenger cars segment. ".repeat(10);
+  addDocument({ projectId: project.id, company: "Gamma Cars", year: 2024, filename: "g.pdf", path: "g.pdf", pages: 10, text: texts.map(t => `${t} ${filler}`).join(" ") });
+  await runPipeline(project.id);
+  return { projectId: project.id, conflicts: getProject(project.id)!.workItems.filter(w => w.type === "metric_conflict") };
+};
+
+test("a billion figure chosen on review is shown in millions", async () => {
+  const { resolveWorkItem } = await import("../lib/pipeline");
+  const { buildReportData } = await import("../lib/report-data");
+  const { projectId, conflicts } = await conflictsFor("Group revenue reached EUR 120.5 billion in the year under review.", "In the segment overview, group revenue reached EUR 98.7 billion according to restated figures.");
+  assert.equal(conflicts.length, 1);
+  const options = conflicts[0].payload.options as Array<{ id: string; value: number }>;
+  await resolveWorkItem(projectId, conflicts[0].id, { action: "approve", selectedClaimId: options.find(x => x.value === 98.7)!.id });
+  const cell = buildReportData(projectId)!.tables[0].rows.find(r => r.kpi.key === "revenue")!.cells[2024];
+  assert.deepEqual([cell.status, cell.value], ["validated", 98700]);
+});
+
+test("a sub-metric does not conflict with the headline KPI", async () => {
+  const { conflicts } = await conflictsFor("Group revenue reached EUR 120.5 billion.", "Automotive revenues reached EUR 98.7 billion.");
+  assert.deepEqual(conflicts, []);
+});
+
+test("scale and wording differences are still conflicts", async () => {
+  const { conflicts } = await conflictsFor("Revenue was €120.0 billion in the year.", "Later in the report, revenues were €98,000 million.");
+  assert.equal(conflicts.length, 1);
+  assert.deepEqual(conflicts[0].payload.values, [98000, 120000]);
+});
+
+test("a prose figure that contradicts the KPI table is flagged", async () => {
+  const { conflicts } = await conflictsFor("Group Revenues (€ million) 152,180 146,250 +4.1% in the key figures table.", "In the income statement, group revenues were €134,600 million.");
+  assert.equal(conflicts.length, 1);
+  assert.deepEqual((conflicts[0].payload.options as Array<{ value: number }>).map(x => x.value).sort((a, b) => a - b), [134600, 152180]);
+});
+
+test("a negative and a positive margin conflict", async () => {
+  const { conflicts } = await conflictsFor("Operating margin was -2.5% in the year.", "In the segment report, operating margin was 2.5% overall.");
+  assert.equal(conflicts.length, 1);
+});
+
 test("resolving an item on a project that never ran does not create a report", async () => {
   const { createProject, execute, getProject } = await import("../lib/db");
   const { resolveWorkItem } = await import("../lib/pipeline");

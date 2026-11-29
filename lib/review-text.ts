@@ -3,7 +3,30 @@
 import type { WorkItem } from "./types";
 
 type Decision = { selectedClaimId?: string; note?: string; carriedOver?: boolean; batch?: boolean };
-type Option = { id: string; value: number; unit: string };
+type Option = { id: string; evidence_id: string; metric: string; value: number; unit: string };
+
+/** Evidence passages are cited by the first 8 characters of their id, e.g. "E-1a2b3c4d". */
+export const evidenceRef = (id: string) => `E-${id.slice(0, 8)}`;
+const figure = (option: Option) => `${option.value} ${option.unit}`;
+
+/**
+ * Corrections to attach wherever a superseded passage is cited, keyed by evidence id. After a reviewer resolves a
+ * conflicting figure, every passage that stated another value is superseded: by the chosen value, or by the exclusion.
+ */
+export function supersededNotes(items: Array<Pick<WorkItem, "type" | "status" | "payload" | "decision">>): Map<string, string> {
+  const notes = new Map<string, string>();
+  for (const item of items.filter(x => x.type === "metric_conflict" && x.status !== "open")) {
+    const options = (item.payload.options || []) as Option[], decision = item.decision as Decision | null;
+    const selected = item.status === "approved" ? options.find(o => o.id === decision?.selectedClaimId) : undefined;
+    for (const alt of options.filter(o => o !== selected)) {
+      const correction = selected
+        ? `passage ${evidenceRef(alt.evidence_id)} reports ${alt.metric.trim()} as ${figure(alt)}; reviewer-validated value is ${figure(selected)}`
+        : `passage ${evidenceRef(alt.evidence_id)} reports ${alt.metric.trim()} as ${figure(alt)}; this figure was excluded on review`;
+      notes.set(alt.evidence_id, [notes.get(alt.evidence_id), correction].filter(Boolean).join("; "));
+    }
+  }
+  return notes;
+}
 
 /** One line describing how a resolved review item was decided, e.g. "Using 98.7 billion · Restated figure". */
 export function resolutionText(item: Pick<WorkItem, "status" | "payload" | "decision">): string {

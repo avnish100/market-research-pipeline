@@ -103,6 +103,7 @@ export default async function ReportPage({ params }: Props) {
         <div className="rp-insights">{group.insights.map(insight => <article key={insight.title} className="rp-block">
           <h4>{insight.title}</h4>
           <p>{insight.body}</p>
+          {insight.corrections.length > 0 && <p className="rp-banner"><strong>Reviewer correction:</strong> {insight.corrections.join("; ")}.</p>}
           <div className="rp-chips">{insight.sources.map((s, i) => <Chip key={i} source={s} />)}<small>Model confidence {Math.round(insight.confidence * 100)}%</small></div>
         </article>)}</div>
       </div>) : <p className="rp-lede">No insights were produced for this run.</p>}
