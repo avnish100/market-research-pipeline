@@ -1,10 +1,10 @@
 import OpenAI from "openai";
 import { execute, queryAll, queryOne, touchProject, transaction } from "./db";
-import { extractNumericClaims, fingerprint, isNoise, normalizeText, similarity, splitEvidence } from "./text";
+import { extractNumericClaims, fingerprint, isNoise, isTabular, normalizeText, similarity, splitEvidence } from "./text";
 import { KPIS, claimUnitFor, extractKpis, kpiForMetric } from "./kpis";
 import { parseJsonReply, resolveLlm, type LlmConfig } from "./llm";
 import type { RunRecord, Stage } from "./types";
-import { THEMES } from "./themes";
+import { THEMES, gapLines, rankByCompany, roundRobin, themeGaps } from "./themes";
 
 type SourceDocument = { id: string; company: string; year: number; raw_text: string; pages: number };
 type Evidence = { id: string; document_id: string; content: string; confidence: number; company: string; year: number };
@@ -229,11 +229,16 @@ function carryOver(previous: ResolvedConflict | undefined, options: Claim[]) {
 
 async function analyze(projectId: string) {
   const evidence = queryAll<Evidence>(`SELECT e.id,e.content,e.confidence,d.company,d.year FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.project_id=? AND e.is_noise=0`, projectId);
-  const selected: Record<string, Evidence[]> = {};
+  const companies = queryAll<{ company: string }>("SELECT DISTINCT company FROM documents WHERE project_id=?", projectId).map(x => x.company).sort((a, b) => a.localeCompare(b));
+  // Evidence per theme is taken company by company, so one company with many matching passages cannot crowd out the rest.
+  const ranked: Record<string, Map<string, Evidence[]>> = {}, selected: Record<string, Evidence[]> = {};
   for (const [category, keywords] of Object.entries(categories)) {
-    selected[category] = evidence.map(row => ({ row, score: keywords.reduce((n, key) => n + (row.content.toLowerCase().includes(key) ? 1 : 0), 0) }))
-      .filter(x => x.score > 0).sort((a, b) => b.score - a.score).slice(0, 6).map(x => x.row);
+    ranked[category] = rankByCompany(evidence, keywords);
+    selected[category] = roundRobin(ranked[category]);
   }
+  const gaps = themeGaps(ranked, companies);
+  updateRun(projectId, run => Object.assign(run, { gaps }));
+  if (gaps.length) addEvent(projectId, "analyze", "warning", gapLines(gaps).join(" "));
 
   const llm = resolveLlm();
   const failures: string[] = [];
@@ -255,7 +260,7 @@ async function analyze(projectId: string) {
     }
     console.error("No LLM model succeeded; using deterministic analyst");
   }
-  deterministicAnalyze(projectId, selected);
+  deterministicAnalyze(projectId, ranked, selected);
   addEvent(projectId, "analyze", "progress", `Using the offline extractive analyst${llm ? " after external models were unavailable" : " because no LLM is configured"}.`);
   // Keep the counts if a model answered but nothing it returned was usable.
   updateRun(projectId, run => Object.assign(run, { analyst: "offline" }, counts.droppedInsights || counts.removedCitations ? counts : {}));
@@ -272,14 +277,35 @@ function describeFailure(error: unknown): string {
   return "failed";
 }
 
-function deterministicAnalyze(projectId: string, selected: Record<string, Evidence[]>) {
+/** Companies quoted per offline insight. */
+const OFFLINE_COMPANIES_PER_INSIGHT = 4;
+const PAGE_MARKER = /--\s*\d+\s+of\s+\d+\s*--/g;
+
+/** The first sentence of a company's passages that is about the theme and reads as prose, not as a table. */
+function themeSentence(rows: Evidence[], keywords: string[]): { row: Evidence; sentence: string } | null {
+  for (const row of rows) {
+    const sentence = row.content.replace(PAGE_MARKER, " ").replace(/\s+/g, " ").split(/(?<=[.!?])\s/)
+      .find(s => !isTabular(s) && keywords.some(key => s.toLowerCase().includes(key)));
+    if (sentence) return { row, sentence: sentence.trim() };
+  }
+  return null;
+}
+
+/**
+ * The offline analyst: one quoted sentence per company (up to four), so a finding compares companies rather than
+ * repeating the one with most text. Falls back to the first sentence of the top passages when none qualifies.
+ */
+function deterministicAnalyze(projectId: string, ranked: Record<string, Map<string, Evidence[]>>, selected: Record<string, Evidence[]>) {
   const now = new Date().toISOString();
   for (const [category, rows] of Object.entries(selected)) {
     if (!rows.length) continue;
-    const companies = [...new Set(rows.map(x => x.company))];
-    const sentences = rows.slice(0, 3).map(x => x.content.split(/(?<=[.!?])\s/)[0]).join(" ");
+    const quotes = [...ranked[category]!.values()].slice(0, OFFLINE_COMPANIES_PER_INSIGHT)
+      .map(companyRows => themeSentence(companyRows, categories[category]!)).filter((x): x is { row: Evidence; sentence: string } => Boolean(x));
+    const used = quotes.length ? quotes : rows.slice(0, 3).map(row => ({ row, sentence: row.content.split(/(?<=[.!?])\s/)[0]! }));
+    const companies = [...new Set(used.map(x => x.row.company))];
     execute(`INSERT INTO insights (id,project_id,category,title,body,confidence,evidence_ids,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-      crypto.randomUUID(), projectId, category, `${category} signal across ${companies.join(", ")}`, sentences.slice(0, 1200), Math.min(0.9, 0.58 + rows.length * 0.04), JSON.stringify(rows.slice(0, 3).map(x => x.id)), now);
+      crypto.randomUUID(), projectId, category, `${category} signal across ${companies.join(", ")}`, used.map(x => x.sentence).join(" ").slice(0, 1200),
+      Math.min(0.9, 0.58 + rows.length * 0.04), JSON.stringify(used.map(x => x.row.id)), now);
   }
 }
 
@@ -323,6 +349,13 @@ function createCoverageReview(projectId: string, documents: SourceDocument[]) {
   if (insights < 4) {
     execute(`INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
       crypto.randomUUID(), projectId, "coverage", "Evidence coverage is sparse", `Only ${insights} research themes have sufficient supporting text. Approve with this limitation or add more reports.`, "medium", "open", JSON.stringify({ insightCount: insights }), new Date().toISOString());
+  }
+  // A theme with no evidence at all is a gap in the deliverable, so a person accepts it before delivery.
+  const stored = queryOne<{ run_metrics: string | null }>("SELECT run_metrics FROM projects WHERE id=?", projectId)?.run_metrics;
+  const empty = ((stored ? JSON.parse(stored) as RunRecord : { stages: {} }).gaps || []).filter(g => g.empty).map(g => g.theme);
+  if (empty.length) {
+    execute(`INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+      crypto.randomUUID(), projectId, "coverage", `No evidence found for: ${empty.join(", ")}`, "No source passage supports these research themes. Approve to deliver the report with this limitation, or add sources and rerun.", "medium", "open", JSON.stringify({ emptyThemes: empty }), new Date().toISOString());
   }
 }
 

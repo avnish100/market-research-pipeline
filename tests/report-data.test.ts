@@ -60,7 +60,7 @@ test("maps labels to KPIs and themes, and formats changes", () => {
 });
 
 test("report data marks reviewer-validated and excluded figures and explains comparability", async () => {
-  const { createProject } = await import("../lib/db");
+  const { createProject, getProject: getProjectNow } = await import("../lib/db");
   const { ingestPdf } = await import("../lib/ingest");
   const { runPipeline, resolveWorkItem } = await import("../lib/pipeline");
   const { buildReportData } = await import("../lib/report-data");
@@ -72,6 +72,10 @@ test("report data marks reviewer-validated and excluded figures and explains com
   assert.equal(data.humanValidated, false);
   assert.deepEqual(data.years, [2024, 2025]);
   assert.deepEqual(data.companies, ["Audi", "BMW", "JLR", "Mercedes-Benz"]);
+  // No sample report discusses risks, and Segments wording appears only for BMW and Mercedes-Benz.
+  assert.deepEqual(data.metrics.gaps.find(g => g.theme === "Risks"), { theme: "Risks", missing: ["Audi", "BMW", "JLR", "Mercedes-Benz"], empty: true });
+  assert.deepEqual(data.metrics.gaps.find(g => g.theme === "Segments"), { theme: "Segments", missing: ["Audi", "JLR"], empty: false });
+  assert.ok(getProjectNow(project.id)!.workItems.some(w => w.type === "coverage" && w.title === "No evidence found for: Risks"));
 
   // Approve BMW revenue and Audi EBIT with the correct values; reject the Mercedes BEV conflict.
   const { getProject } = await import("../lib/db");
@@ -106,10 +110,12 @@ test("report data marks reviewer-validated and excluded figures and explains com
   assert.match(caveats, /operating profit \(EBIT\) for JLR; BEV deliveries for JLR/);
   assert.match(caveats, /Mercedes-Benz BEV deliveries 2024/);
   assert.match(caveats, /synthetic sample reports/);
+  assert.match(caveats, /No evidence was found for Risks\./);
+  assert.match(caveats, /Segments has no supporting passages for Audi, JLR\./);
   assert.doesNotMatch(caveats, /differs from the company's own KPI table/, "correct choices agree with the KPI table");
 
   assert.ok(data.themes.length > 0 && data.themes.every(t => t.insights.every(i => i.sources.length > 0 && i.sources.every(s => s.exactPage))));
-  assert.deepEqual(data.review.map(r => r.status).sort(), ["approved", "approved", "rejected"]);
+  assert.deepEqual(data.review.map(r => r.status).sort(), ["approved", "approved", "approved", "rejected"]);
 
   // A reviewer who picks the planted value is shown next to the company's own KPI table figure.
   const second = createProject({ name: "Wrong pick", objective: "Check that a contradicting reviewer choice stays visible.", geography: "Europe" });

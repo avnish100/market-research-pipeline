@@ -6,7 +6,7 @@ import { getProject, queryAll } from "./db";
 import { KPIS, extractKpis, formatChange, formatKpi, pageAt, type ExtractedKpi, type KpiDef, type KpiKey } from "./kpis";
 import { supersededNotes } from "./review-text";
 import { normalizeText } from "./text";
-import { OTHER_THEME, THEMES, themeFor } from "./themes";
+import { OTHER_THEME, THEMES, gapLines, themeFor, type ThemeGap } from "./themes";
 import type { ProjectDetail, RunMetrics } from "./types";
 
 export type SourceRef = { label: string; page: number; exactPage: boolean; quote: string };
@@ -133,7 +133,7 @@ export function buildReportData(projectId: string): ReportData | null {
     stale: project.stale,
     openReviews: project.stats.openReviews,
     years, companies, tables, cards, charts, themes, review,
-    caveats: caveats(docs, tables, themes),
+    caveats: caveats(docs, tables, themes, project.metrics.gaps),
     metrics: project.metrics,
   };
 }
@@ -151,7 +151,7 @@ function evidenceLocator(projectId: string, docs: Doc[]) {
   };
 }
 
-function caveats(docs: Doc[], tables: CompanyTable[], themes: ReportData["themes"]): string[] {
+function caveats(docs: Doc[], tables: CompanyTable[], themes: ReportData["themes"], gaps: ThemeGap[]): string[] {
   const notes: string[] = [];
   for (const kpi of KPIS) {
     const definitions = new Map<string, string[]>();
@@ -187,6 +187,7 @@ function caveats(docs: Doc[], tables: CompanyTable[], themes: ReportData["themes
   if (excluded.length) notes.push(`Excluded on review after conflicting figures: ${excluded.join("; ")}.`);
 
   if (themes.some(t => t.insights.some(i => i.sources.some(s => !s.exactPage)))) notes.push("Source pages marked “~” are estimated from the passage's position in the document.");
+  notes.push(...gapLines(gaps));
   if (docs.length && docs.every(d => d.raw_text.includes("SYNTHETIC HACKATHON DATASET"))) notes.push("All sources are synthetic sample reports. Results have not been validated on real filings.");
   return notes;
 }

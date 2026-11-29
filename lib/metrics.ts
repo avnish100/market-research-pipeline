@@ -40,6 +40,7 @@ export function buildMetrics(input: {
     analystKind: run?.analyst ?? null, analyst: input.analyst,
     droppedInsights: run?.droppedInsights ?? null, removedCitations: run?.removedCitations ?? null,
     events: run?.events ?? [],
+    gaps: run?.gaps ?? [],
     baselineMinutes, savedMs,
   };
 }
