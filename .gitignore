@@ -6,3 +6,5 @@ data/*.db*
 data/uploads
 npm-debug.log*
 tsconfig.tsbuildinfo
+.DS_Store
+Frontend/
