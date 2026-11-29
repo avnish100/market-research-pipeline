@@ -186,9 +186,10 @@ function kpiConflicts(claims: Claim[]): FoundConflict[] {
   return [...groups.values()].flatMap(group => {
     const values = distinct(group.map(baseOf));
     if (values.length < 2 || spread(values) <= CONFLICT_SPREAD) return [];
-    const options = values.map(value => group.find(c => baseOf(c) === value)!);
+    // One option per value, in the order the sources state them: the order carries no preference, unlike sorting.
+    const options = group.filter((claim, i) => group.findIndex(other => baseOf(other) === baseOf(claim)) === i);
     const label = KPIS.find(k => k.key === group[0].kpi)?.label ?? group[0].metric;
-    return [{ title: `${group[0].company}: conflicting ${label.toLowerCase()} values`, payload: { kpi: group[0].kpi!, options, values } }];
+    return [{ title: `${group[0].company}: conflicting figures for ${label}`, payload: { kpi: group[0].kpi!, options, values } }];
   });
 }
 

@@ -154,6 +154,12 @@ test("a billion figure chosen on review is shown in millions", async () => {
   assert.deepEqual([cell.status, cell.value], ["validated", 98700]);
 });
 
+test("conflicting values are offered in the order the sources state them, under the KPI's own name", async () => {
+  const { conflicts } = await conflictsFor("Group revenue reached EUR 120.5 billion in the year under review.", "In the segment overview, group revenue reached EUR 98.7 billion according to restated figures.");
+  assert.deepEqual((conflicts[0].payload.options as Array<{ value: number }>).map(x => x.value), [120.5, 98.7]);
+  assert.equal(conflicts[0].title, "Gamma Cars: conflicting figures for Revenue");
+});
+
 test("a sub-metric does not conflict with the headline KPI", async () => {
   const { conflicts } = await conflictsFor("Group revenue reached EUR 120.5 billion.", "Automotive revenues reached EUR 98.7 billion.");
   assert.deepEqual(conflicts, []);
