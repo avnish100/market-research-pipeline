@@ -35,12 +35,18 @@ export default function Home() {
 
   const loadProject = useCallback(async (id: string) => {
     const data = await request<{ project: ProjectDetail }>(`/api/projects/${id}`); setProject(data.project);
+    // Keep the selection in the URL so other workspaces' links and a reload come back to this project.
+    window.history.replaceState(null, "", `/?project=${id}${window.location.hash}`);
   }, []);
   const load = useCallback(async () => {
     const data = await request<{ projects: Project[] }>("/api/projects"); setProjects(data.projects);
-    if (data.projects[0]) await loadProject(data.projects[0].id); else setShowNew(true);
+    const requested = new URLSearchParams(window.location.search).get("project");
+    const selected = data.projects.find(p => p.id === requested) ?? data.projects[0];
+    if (selected) await loadProject(selected.id); else setShowNew(true);
   }, [loadProject]);
-  useEffect(() => { load().catch(e => setError(e.message)); }, [load]);
+  useEffect(() => {
+    load().then(() => { if (window.location.hash === "#upload") setShowUpload(true); }).catch(e => setError(e.message));
+  }, [load]);
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy("Creating project"); setError(""); const form = new FormData(event.currentTarget);
