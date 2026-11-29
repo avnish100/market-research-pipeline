@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import type { Project, ProjectDetail, WorkItem } from "@/lib/types";
+import { resolutionText } from "@/lib/review-text";
 import RunMetricsCard from "./run-metrics";
 import WorkflowRail from "./components/workflow-rail";
 
@@ -91,7 +92,10 @@ export default function Home() {
   }
 
   async function approveAll() {
-    if (!project?.stats.openReviews || !window.confirm(`Approve all ${project.stats.openReviews} open review items? For conflicting metrics, the first listed value will be selected.`)) return;
+    if (!project) return;
+    const open = project.workItems.filter(x => x.status === "open"), conflicts = open.filter(x => x.type === "metric_conflict").length;
+    if (open.length === conflicts) { setError("Only conflicting figures are open. Choose a value for each one in the review queue."); return; }
+    if (!window.confirm(`Approve ${open.length - conflicts} review item${open.length - conflicts === 1 ? "" : "s"}?${conflicts ? ` ${conflicts} conflicting figure${conflicts === 1 ? " needs" : "s need"} a value chosen and will stay open.` : ""}`)) return;
     setBusy("Approving review queue"); setError("");
     try {
       const data = await request<{ project: ProjectDetail }>(`/api/projects/${project.id}/reviews/approve-all`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ note: "Approved all open items from the review queue" }) });
@@ -162,11 +166,6 @@ function prefillFromFile(event: React.ChangeEvent<HTMLInputElement>) {
   const companyInput = form.elements.namedItem("company") as HTMLInputElement, yearInput = form.elements.namedItem("year") as HTMLInputElement;
   if (company && !companyInput.value) companyInput.value = company;
   if (year) yearInput.value = year;
-}
-function resolutionText(item: WorkItem) {
-  const decision = item.decision as { selectedClaimId?: string; note?: string; carriedOver?: boolean } | null;
-  const chosen = ((item.payload.options || []) as Array<{ id: string; value: number; unit: string }>).find(x => x.id === decision?.selectedClaimId);
-  return [item.status === "approved" && chosen ? `Using ${chosen.value} ${chosen.unit}` : "", decision?.note, decision?.carriedOver ? "Carried over from an earlier review" : ""].filter(Boolean).join(" · ") || "Decision recorded";
 }
 function Metric({ label, value, detail, warm = false }: { label: string; value: number; detail: string; warm?: boolean }) { return <article className="metric"><span>{label}</span><strong>{value}</strong><small className={warm ? "warm" : ""}>{detail}</small></article>; }
 function Empty({ title, text, action, onClick }: { title: string; text: string; action?: string; onClick?: () => void }) { return <div className="empty"><span>◇</span><strong>{title}</strong><p>{text}</p>{action && <button className="ghost" onClick={onClick}>{action}</button>}</div>; }

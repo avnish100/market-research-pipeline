@@ -84,11 +84,50 @@ test("approve all resolves the queue and finalizes the report", async () => {
   await runPipeline(project.id);
   const before = getProject(project.id)!;
   assert.ok(before.stats.openReviews > 0);
-  const approved = await approveAllWorkItems(project.id);
+  const { approved, remaining } = await approveAllWorkItems(project.id);
   const after = getProject(project.id)!;
   assert.equal(approved, before.stats.openReviews);
+  assert.equal(remaining, 0);
   assert.equal(after.stats.openReviews, 0);
   assert.equal(after.status, "complete");
   assert.ok(after.workItems.every(item => item.status === "approved"));
   assert.ok(after.workItems.every(item => (item.decision as { batch?: boolean } | null)?.batch === true));
+});
+
+test("approve all leaves conflicting figures for an explicit choice", async () => {
+  const { createProject, addDocument, getProject } = await import("../lib/db");
+  const { runPipeline, approveAllWorkItems } = await import("../lib/pipeline");
+  const project = createProject({ name: "Batch with conflict", objective: "Check that batch approval never picks a conflicting value.", geography: "Europe" });
+  const filler = "Electric vehicle demand grew while battery investment supported electrification across the passenger cars segment. ".repeat(10);
+  addDocument({ projectId: project.id, company: "Gamma Cars", year: 2024, filename: "gamma.pdf", path: "gamma.pdf", pages: 80,
+    text: `Group revenue reached EUR 120.5 billion in the year under review. ${filler} In the segment overview, group revenue reached EUR 98.7 billion according to restated figures. ${filler}` });
+  await runPipeline(project.id); // One company, so a coverage item is raised alongside the conflict.
+  assert.ok(getProject(project.id)!.workItems.some(w => w.type !== "metric_conflict" && w.status === "open"), "needs a non-conflict item to batch-approve");
+
+  const { remaining } = await approveAllWorkItems(project.id);
+  const after = getProject(project.id)!;
+  assert.equal(remaining, 1);
+  assert.equal(after.status, "review");
+  assert.equal(after.report, null);
+  assert.equal(after.workItems.find(w => w.type === "metric_conflict")!.status, "open");
+  for (const item of after.workItems.filter(w => w.status === "approved")) {
+    const decision = item.decision as { batch?: boolean; durationSeconds?: number; selectedClaimId?: string };
+    assert.equal(decision.batch, true);
+    assert.equal(decision.durationSeconds, undefined);
+    assert.equal(decision.selectedClaimId, undefined);
+  }
+  assert.equal(after.metrics.reviewMs, null, "untimed batch decisions must not count as zero review time");
+});
+
+test("resolving an item on a project that never ran does not create a report", async () => {
+  const { createProject, execute, getProject } = await import("../lib/db");
+  const { resolveWorkItem } = await import("../lib/pipeline");
+  const project = createProject({ name: "Never ran", objective: "A monitor raised a review item before any pipeline run.", geography: "Europe" });
+  const itemId = crypto.randomUUID();
+  execute("INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+    itemId, project.id, "source_update", "Source changed", "A new version was detected.", "medium", "open", "{}", new Date().toISOString());
+  await resolveWorkItem(project.id, itemId, { action: "approve" });
+  const after = getProject(project.id)!;
+  assert.equal(after.status, "draft");
+  assert.equal(after.report, null);
 });

@@ -276,26 +276,36 @@ export async function resolveWorkItem(projectId: string, itemId: string, decisio
   } else delete recorded.selectedClaimId;
   execute("UPDATE work_items SET status=?,decision=?,resolved_at=? WHERE id=?", decision.action === "approve" ? "approved" : "rejected", JSON.stringify(recorded), new Date().toISOString(), itemId);
   addEvent(projectId, "structure", "human", `Reviewer ${decision.action === "approve" ? "approved" : "rejected"} one work item${decision.note ? " with a recorded rationale" : ""}.`);
-  const remaining = queryOne<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", projectId)?.n || 0;
-  if (remaining === 0) await finalizeProject(projectId);
+  await finalizeIfReviewed(projectId);
 }
 
-/** Approves every open checkpoint in one transaction and records that it was a batch decision. */
-export async function approveAllWorkItems(projectId: string, note = "Approved all open items from the review queue") {
-  const items = queryAll<{ id: string; type: string; payload: string }>("SELECT id,type,payload FROM work_items WHERE project_id=? AND status='open'", projectId);
-  if (!items.length) throw new Error("There are no open review items.");
-  const resolvedAt = new Date().toISOString();
+const openCount = (projectId: string) => queryOne<{ n: number }>("SELECT COUNT(*) n FROM work_items WHERE project_id=? AND status='open'", projectId)?.n || 0;
+
+/**
+ * Delivers the report once the last open item of a paused run is resolved. A project that is not waiting for review
+ * (never run, or already delivered) is left alone, so a monitor's review item cannot produce a report on its own.
+ */
+async function finalizeIfReviewed(projectId: string): Promise<number> {
+  const remaining = openCount(projectId);
+  const status = queryOne<{ status: string }>("SELECT status FROM projects WHERE id=?", projectId)?.status;
+  if (remaining === 0 && status === "review") await finalizeProject(projectId);
+  return remaining;
+}
+
+/**
+ * Approves every open checkpoint that needs no choice, in one transaction, and records it as a batch decision.
+ * Conflicting figures stay open: approving one means choosing a value, which a batch cannot do on the reviewer's behalf.
+ * Batch decisions carry no duration, so they count as untimed rather than as zero review time.
+ */
+export async function approveAllWorkItems(projectId: string, note = "Approved all open items from the review queue"): Promise<{ approved: number; remaining: number }> {
+  const items = queryAll<{ id: string }>("SELECT id FROM work_items WHERE project_id=? AND status='open' AND type<>'metric_conflict'", projectId);
+  if (!items.length) throw new Error("There are no open review items that can be approved in bulk.");
+  const resolvedAt = new Date().toISOString(), decision = JSON.stringify({ action: "approve", note, batch: true });
   transaction(() => {
-    for (const item of items) {
-      const options = item.type === "metric_conflict" ? (JSON.parse(item.payload) as ConflictPayload).options || [] : [];
-      const decision: Record<string, unknown> = { action: "approve", note, durationSeconds: 0, batch: true };
-      if (options[0]?.id) decision.selectedClaimId = options[0].id;
-      execute("UPDATE work_items SET status='approved',decision=?,resolved_at=? WHERE id=?", JSON.stringify(decision), resolvedAt, item.id);
-    }
+    for (const item of items) execute("UPDATE work_items SET status='approved',decision=?,resolved_at=? WHERE id=?", decision, resolvedAt, item.id);
   });
-  addEvent(projectId, "structure", "human", `Reviewer approved all ${items.length} open work items in one batch.`);
-  await finalizeProject(projectId);
-  return items.length;
+  addEvent(projectId, "structure", "human", `Reviewer approved ${items.length} open work item${items.length === 1 ? "" : "s"} in one batch.`);
+  return { approved: items.length, remaining: await finalizeIfReviewed(projectId) };
 }
 
 export async function finalizeProject(projectId: string) {
