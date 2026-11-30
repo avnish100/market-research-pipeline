@@ -120,7 +120,32 @@ db.exec(`
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     version INTEGER NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(project_id,version)
   );
+  CREATE TABLE IF NOT EXISTS source_assessments (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    overall_score REAL NOT NULL, quality_score REAL NOT NULL, relevance_score REAL NOT NULL,
+    completeness_score REAL NOT NULL, freshness_score REAL NOT NULL,
+    confidence REAL NOT NULL DEFAULT 0, method TEXT NOT NULL, model TEXT,
+    reasons TEXT NOT NULL DEFAULT '[]', raw_answers TEXT NOT NULL DEFAULT '[]', assessed_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS evidence_health_runs (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    overall_score REAL NOT NULL, quality_score REAL NOT NULL, relevance_score REAL NOT NULL,
+    completeness_score REAL NOT NULL, freshness_score REAL NOT NULL, coverage_score REAL NOT NULL,
+    source_count INTEGER NOT NULL, gap_count INTEGER NOT NULL, method TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS knowledge_gaps (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    gap_key TEXT NOT NULL, topic TEXT NOT NULL, dimension TEXT NOT NULL, severity TEXT NOT NULL,
+    description TEXT NOT NULL, missing_entities TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'open', first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+    resolved_at TEXT, UNIQUE(project_id,gap_key)
+  );
   CREATE INDEX IF NOT EXISTS idx_sources_project ON sources(project_id);
+  CREATE INDEX IF NOT EXISTS idx_source_assessments_latest ON source_assessments(project_id,source_id,assessed_at);
+  CREATE INDEX IF NOT EXISTS idx_health_runs_project ON evidence_health_runs(project_id,created_at);
+  CREATE INDEX IF NOT EXISTS idx_knowledge_gaps_project ON knowledge_gaps(project_id,status,severity);
   CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status,available_at);
   CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_events(project_id,created_at);
 `);

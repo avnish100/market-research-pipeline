@@ -1,10 +1,10 @@
-# Axon Research OS design direction
+# Market Research Workspace design direction
 
 ## Reference and intent
 
 - Reference: https://pixel-path-workflow.lovable.app/
 - Captured: 2026-11-29, desktop 1440 × 1000, full-page screenshot plus rendered content and branding extraction.
-- Intent: borrow the reference's restrained enterprise visual language and persistent orientation patterns. Do not copy its demo workflow. Axon's operating model is **Scope → Plan → Collect → Process → Analyse → Review → Deliver → Monitor**.
+- Intent: borrow the reference's restrained enterprise visual language and persistent orientation patterns. Do not copy its demo workflow. The operating model is **Scope → Plan → Collect → Process → Analyse → Review → Deliver → Monitor**.
 
 ## Visual system
 
@@ -20,7 +20,7 @@ The extracted reference uses DM Sans, a pale blue-grey canvas, a dark navy fixed
 | Base spacing | 4 px |
 | Typical radius | 5–6 px |
 
-Typography observed in the capture: DM Sans throughout, approximately 29 px for page titles, 23 px for major section titles and 12 px for body copy. Axon uses the same proportions with system fallback fonts when DM Sans is unavailable.
+Typography observed in the capture: DM Sans throughout, approximately 29 px for page titles, 23 px for major section titles and 12 px for body copy. The workspace uses the same proportions with system fallback fonts when DM Sans is unavailable.
 
 ## Product hierarchy
 
@@ -40,7 +40,14 @@ Surveys are an optional collection method. They do not gate desk research. Proce
 - Green means completed or approved; amber means human attention; red means rejected or failed.
 - Tables remain dense but must always include context above them.
 - Agent activity exposes operational events, evidence references, model/fallback identity and outputs. It never presents hidden chain-of-thought.
+- While a worker is active, show a compact animated research-bot presence beside a plain-language current task. Motion may signal activity through floating, blinking, scanning and pulsing states, and must respect `prefers-reduced-motion`.
 - Every phase must state: why it exists, what it consumes, what it produces and what comes next.
+
+## Implementation consistency
+
+All application surfaces resolve through `app/design-system.css`, imported last. This compatibility layer maps the original dashboard, pipeline and printable-report classes onto the same semantic tokens used by the newer research workspaces. Page-specific styles may define layout, but must not introduce a competing brand palette, shell width, button treatment, card radius or typography scale.
+
+The interactive workspace uses a 248 px desktop sidebar, 72 px project bar, 1240 px content container, 6 px surface radius and one-pixel `#D9E1EC` borders. The standalone report intentionally omits workspace navigation for printing, while retaining the same canvas, navy header, blue actions, typography and surface treatment.
 
 ## Responsive behavior
 
@@ -48,4 +55,4 @@ At tablet widths the sidebar collapses to icons and the lifecycle becomes horizo
 
 ## Known approximations
 
-Spacing and shadows are visual estimates from the inspected desktop capture. The reference did not establish mobile interaction or hover behavior, so those are Axon-specific implementation choices.
+Spacing and shadows are visual estimates from the inspected desktop capture. The reference did not establish mobile interaction or hover behavior, so those are workspace-specific implementation choices.

@@ -5,6 +5,7 @@ import { KPIS, claimUnitFor, extractKpis, isAdjusted, kpiForMetric } from "./kpi
 import { parseJsonReply, resolveLlm, type LlmConfig } from "./llm";
 import type { RunRecord, Stage } from "./types";
 import { THEMES, gapLines, rankByCompany, roundRobin, themeGaps } from "./themes";
+import { runEvidenceHealth } from "./evidence-health";
 
 type SourceDocument = { id: string; company: string; year: number; raw_text: string; pages: number };
 type Evidence = { id: string; document_id: string; content: string; confidence: number; company: string; year: number };
@@ -46,6 +47,11 @@ export async function runPipeline(projectId: string) {
     touchProject(projectId, { status: "review", stage: "structure", progress: 88 });
   }
   else await finalizeProject(projectId);
+  try {
+    await runEvidenceHealth(projectId, "Research pipeline completed");
+  } catch (error) {
+    addEvent(projectId, "structure", "warning", `Evidence health scoring could not complete: ${error instanceof Error ? error.message : "unknown error"}.`);
+  }
 }
 
 function updateRun(projectId: string, change: (run: RunRecord) => void) {

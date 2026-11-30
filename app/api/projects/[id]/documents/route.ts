@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { projectExists } from "@/lib/db";
 import { IngestError, ingestPdf } from "@/lib/ingest";
+import { enqueueEvidenceHealth } from "@/lib/research";
 
 export const runtime = "nodejs";
 
@@ -23,6 +24,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
   try {
     const document = await ingestPdf({ projectId: id, buffer: Buffer.from(await file.arrayBuffer()), filename: file.name, company: parsed.data.company, year: parsed.data.year });
+    enqueueEvidenceHealth(id, "Annual report uploaded");
     return NextResponse.json({ document }, { status: 201 });
   } catch (error) {
     if (error instanceof IngestError) return NextResponse.json({ error: error.message }, { status: error.status });

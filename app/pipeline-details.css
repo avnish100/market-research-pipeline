@@ -1,4 +1,26 @@
 .pipeline-explainer { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+.agent-presence { display: grid; grid-template-columns: 38px 1fr auto; gap: 11px; align-items: center; margin-top: 16px; padding: 11px 13px; border: 1px solid #c7d9f4; border-radius: 6px; background: linear-gradient(90deg,#eef5ff,#f8fbff); overflow: hidden; position: relative; }
+.agent-presence:after { content: ""; position: absolute; inset: 0; background: linear-gradient(105deg,transparent 35%,rgba(255,255,255,.8) 48%,transparent 61%); transform: translateX(-100%); animation: agent-scan 2.4s ease-in-out infinite; pointer-events: none; }
+.agent-presence > div { min-width: 0; position: relative; z-index: 1; }
+.agent-presence small,.agent-presence strong { display: block; }
+.agent-presence small { color: #1645a2; font-size: 8px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+.agent-presence strong { color: #263f64; font-size: 10px; line-height: 1.4; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-glyph { width: 34px; height: 34px; border-radius: 11px; display: inline-grid; place-items: center; position: relative; flex: 0 0 auto; background: #1645a2; box-shadow: 0 4px 10px rgba(22,69,162,.18); animation: agent-float 1.8s ease-in-out infinite; z-index: 1; }
+.agent-glyph.compact { width: 25px; height: 25px; border-radius: 8px; box-shadow: none; }
+.agent-face { width: 21px; height: 15px; border-radius: 6px; background: #fff; display: flex; justify-content: center; align-items: center; gap: 5px; }
+.compact .agent-face { width: 16px; height: 11px; gap: 3px; border-radius: 4px; }
+.agent-face i { width: 3px; height: 5px; border-radius: 3px; background: #1645a2; animation: agent-blink 3.2s infinite; }
+.compact .agent-face i { width: 2px; height: 4px; }
+.agent-antenna { position: absolute; width: 2px; height: 5px; background: #1645a2; left: 50%; top: -5px; transform: translateX(-50%); }
+.agent-antenna:before { content: ""; position: absolute; width: 5px; height: 5px; border-radius: 50%; background: #6f9be4; left: -1.5px; top: -3px; animation: agent-beacon 1.1s ease-in-out infinite; }
+.agent-glyph > b { position: absolute; width: 7px; height: 2px; border-radius: 3px; background: #8eb2ed; bottom: 5px; left: 50%; transform: translateX(-50%); }
+.compact.agent-glyph > b { width: 5px; bottom: 3px; }
+.agent-pulse { display: flex; gap: 4px; padding-right: 3px; z-index: 1; }
+.agent-pulse i { width: 5px; height: 5px; border-radius: 50%; background: #1645a2; animation: agent-dot 1.1s ease-in-out infinite; }
+.agent-pulse i:nth-child(2) { animation-delay: .16s; }.agent-pulse i:nth-child(3) { animation-delay: .32s; }
+.worker-task { min-height: 41px; margin: 7px 0 5px; padding: 7px; border-radius: 5px; background: #eaf2ff; display: flex!important; justify-content: flex-start!important; align-items: center; gap: 8px; color: #405a7e; font-size: 8px; line-height: 1.35; }
+.worker-task > span { min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.worker-task small { display: block; color: #1645a2; font-size: 7px; text-transform: uppercase; letter-spacing: .07em; font-weight: 800; }
 .pipeline-explainer summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; color: #315b49; font-size: 11px; font-weight: 700; }
 .pipeline-explainer summary small { color: #7e8983; font-size: 9px; font-weight: 500; }
 .orchestrator-note { display: grid; grid-template-columns: 90px 1fr; gap: 12px; background: #f1f6f3; border-radius: 7px; padding: 10px 12px; margin: 14px 0 10px; }
@@ -22,6 +44,11 @@
 .worker-progress i { display: block; height: 100%; background: #5c866f; transition: width .45s ease; }
 .worker.running .worker-progress i { background: linear-gradient(90deg,#416d57,#a5c9b5,#416d57); background-size: 200% 100%; animation: agent-flow 1.2s linear infinite; }
 @keyframes agent-flow { to { background-position: -200% 0; } }
+@keyframes agent-float { 0%,100% { transform: translateY(0) rotate(-1deg); } 50% { transform: translateY(-2px) rotate(1deg); } }
+@keyframes agent-blink { 0%,44%,50%,100% { transform: scaleY(1); } 47% { transform: scaleY(.12); } }
+@keyframes agent-beacon { 0%,100% { opacity: .45; transform: scale(.8); } 50% { opacity: 1; transform: scale(1.25); } }
+@keyframes agent-dot { 0%,60%,100% { transform: translateY(0); opacity: .35; } 30% { transform: translateY(-4px); opacity: 1; } }
+@keyframes agent-scan { 0%,15% { transform: translateX(-110%); } 70%,100% { transform: translateX(110%); } }
 .worker > small { font-size: 7px; color: #8b958f; letter-spacing: .05em; }
 .activity-head { display: flex; align-items: baseline; justify-content: space-between; margin: 16px 0 6px; }
 .activity-head strong { font-size: 10px; }
@@ -39,3 +66,4 @@
 .pipeline-privacy { color: #7e8983; font-size: 8px; margin: 10px 0 0; }
 @media(max-width:900px){.worker-grid{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:600px){.worker-grid{grid-template-columns:1fr}.pipeline-explainer summary small{display:none}}
+@media(prefers-reduced-motion:reduce){.agent-glyph,.agent-face i,.agent-antenna:before,.agent-pulse i,.agent-presence:after,.worker.running .worker-progress i{animation:none}}

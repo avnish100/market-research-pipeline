@@ -54,7 +54,7 @@ async function validatePublicUrl(raw: string) {
 async function fetchPublic(raw: string, redirects = 0): Promise<{ url: string; content: string; title: string }> {
   if (redirects > 3) throw new Error("The URL redirected too many times.");
   const url = await validatePublicUrl(raw);
-  const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15_000), headers: { "user-agent": "AxonResearchBot/1.0" } });
+  const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15_000), headers: { "user-agent": "MarketResearchWorkspace/1.0" } });
   if ([301,302,303,307,308].includes(response.status)) {
     const location = response.headers.get("location"); if (!location) throw new Error("The source returned an invalid redirect.");
     return fetchPublic(new URL(location, url).toString(), redirects + 1);
@@ -81,6 +81,7 @@ export async function ingestUrl(projectId: string, raw: string, classification =
     execute("INSERT INTO source_versions (id,source_id,version,checksum,content,metadata,created_at) VALUES (?,?,?,?,?,?,?)", crypto.randomUUID(), id, 1, hash(fetched.content), fetched.content, JSON.stringify({ url: fetched.url }), timestamp);
   });
   audit(projectId, "source.ingested", "source", id, "Public URL added", { url: fetched.url });
+  enqueueEvidenceHealth(projectId, "Source URL ingested");
   return queryOne<SourceRecord>("SELECT * FROM sources WHERE id=?", id)!;
 }
 
@@ -92,12 +93,14 @@ export function ingestFileSource(projectId: string, input: { title: string; kind
     execute("INSERT INTO source_versions (id,source_id,version,checksum,content,metadata,created_at) VALUES (?,?,?,?,?,?,?)", crypto.randomUUID(), id, 1, hash(input.content), input.content, JSON.stringify(input.metadata || {}), timestamp);
   });
   audit(projectId, "source.ingested", "source", id, "Research file uploaded", { filename: input.title, kind: input.kind });
+  enqueueEvidenceHealth(projectId, "Research file ingested");
   return queryOne<SourceRecord>("SELECT * FROM sources WHERE id=?", id)!;
 }
 
 export function approveSource(projectId: string, sourceId: string) {
   execute("UPDATE sources SET status='approved',updated_at=? WHERE id=? AND project_id=?", now(), sourceId, projectId);
   audit(projectId, "source.approved", "source", sourceId);
+  enqueueEvidenceHealth(projectId, "Source approved");
 }
 
 export async function refreshSource(sourceId: string) {
@@ -112,6 +115,7 @@ export async function refreshSource(sourceId: string) {
   execute("UPDATE sources SET status='pending',updated_at=? WHERE id=?", timestamp, sourceId);
   execute("INSERT INTO work_items (id,project_id,type,title,description,priority,status,payload,created_at) VALUES (?,?,?,?,?,'medium','open',?,?)", crypto.randomUUID(), source.project_id, "source_update", `${source.title} changed`, `A new version of this source was detected. Review the change before refreshing dependent research.`, JSON.stringify({ sourceId, previousVersion: current?.version, version }), timestamp);
   audit(source.project_id, "source.changed", "source", sourceId, "Scheduled refresh detected new content", { version });
+  enqueueEvidenceHealth(source.project_id, "Source version changed");
   return { changed: true, source, version };
 }
 
@@ -212,6 +216,12 @@ export function createMonitor(projectId: string, sourceId: string, cadenceMinute
 
 export function enqueue(type: string, projectId: string | null, payload: Record<string,unknown> = {}, availableAt = now()) {
   const id = crypto.randomUUID(); execute("INSERT INTO jobs (id,project_id,type,payload,status,available_at,created_at) VALUES (?,?,?,?,'queued',?,?)", id, projectId, type, JSON.stringify(payload), availableAt, now()); return id;
+}
+
+/** Coalesces frequent ingestion/approval events into one pending health assessment. */
+export function enqueueEvidenceHealth(projectId: string, reason: string) {
+  const pending = queryOne<{ id: string }>("SELECT id FROM jobs WHERE project_id=? AND type='evidence_health' AND status IN ('queued','running') LIMIT 1", projectId);
+  return pending?.id || enqueue("evidence_health", projectId, { reason });
 }
 
 /** Thrown when publication is not allowed yet; the API answers 409. */

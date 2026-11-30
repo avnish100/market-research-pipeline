@@ -105,17 +105,20 @@ export default function Home() {
 
   const activeIndex = Math.max(0, stages.findIndex(x => x[0] === project?.stage));
   const noise = project?.stats.evidence ? Math.round((1 - project.stats.cleanEvidence / project.stats.evidence) * 100) : 0;
+  const activeWorker = workers[activeIndex];
+  const activeTask = project ? [...project.metrics.events].reverse().find(event => event.stage === project.stage)?.message || activeWorker.description : "Preparing research workspace";
 
-  return <div className="shell">
-    <aside className="sidebar">
-      <div className="brand"><span>A</span><div>AXON<small>Living Market Intelligence</small></div></div>
-      <nav><p>Research workflow</p><a className="active" href="/">⌁ <span>Overview</span></a><a href={`/planner?project=${project?.id||""}`}>◇ <span>Research plan</span></a><a href={`/evidence?project=${project?.id||""}`}>▱ <span>Evidence collection</span></a><a href={`/survey?project=${project?.id||""}`}>☷ <span>Surveys · optional</span></a><a href={`/insights?project=${project?.id||""}`}>✦ <span>Analysis</span></a><a href={`/governance?project=${project?.id||""}`}>✓ <span>Human review</span>{project?.stats.openReviews ? <b>{project.stats.openReviews}</b> : null}</a><a href={`/studio?project=${project?.id||""}`}>▤ <span>Report delivery</span></a><a href={`/updates?project=${project?.id||""}`}>↻ <span>Monitoring</span></a></nav>
-      <div className="side-bottom"><small>LOCAL WORKSPACE</small><strong>Private by default</strong><p>Documents remain on this machine.</p></div>
+  return <div className="shell research-shell">
+    <aside className="sidebar research-sidebar">
+      <div className="research-brand"><div className="research-brand-mark">MI</div><h2>Living Market<br/>Intelligence</h2><small>RESEARCH. CONNECTED. CONTINUOUS.</small></div>
+      <div className="research-nav-label">Research workflow</div>
+      <nav className="research-nav"><a className="active" href="/">⌁ <span>Overview</span></a><a href={`/planner?project=${project?.id||""}`}>◇ <span>Research plan</span></a><a href={`/evidence?project=${project?.id||""}`}>▱ <span>Evidence collection</span></a><a href={`/survey?project=${project?.id||""}`}>☷ <span>Surveys · optional</span></a><a href={`/insights?project=${project?.id||""}`}>✦ <span>Analysis</span></a><a href={`/governance?project=${project?.id||""}`}>✓ <span>Human review</span>{project?.stats.openReviews ? <b>{project.stats.openReviews}</b> : null}</a><a href={`/studio?project=${project?.id||""}`}>▤ <span>Report delivery</span></a><a href={`/updates?project=${project?.id||""}`}>↻ <span>Monitoring</span></a></nav>
+      <div className="research-sidebar-foot"><strong>Market research</strong><small>Single private workspace</small></div>
     </aside>
-    <main>
-      <header className="topbar"><div className="project-switcher"><small>ACTIVE RESEARCH PROJECT</small><select value={project?.id || ""} onChange={e => loadProject(e.target.value)}>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div><div>{project?.stats.openReviews?<a className="top-pending" href={`/governance?project=${project.id}`}>{project.stats.openReviews} pending</a>:null}<button className="ghost" onClick={() => setShowNew(true)}>+ New project</button>{project?.report && <a className="button" href={`/projects/${project.id}/report`}>View report</a>}<span className="analyst-avatar">RA</span></div></header>
+    <main className="research-main">
+      <header className="topbar research-topbar"><div className="project-switcher"><small>ACTIVE RESEARCH PROJECT</small><select value={project?.id || ""} onChange={e => loadProject(e.target.value)}>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div><div>{project?.stats.openReviews?<a className="top-pending" href={`/governance?project=${project.id}`}>{project.stats.openReviews} pending</a>:null}<button className="ghost" onClick={() => setShowNew(true)}>+ New project</button>{project?.report && <a className="button" href={`/projects/${project.id}/report`}>View report</a>}<span className="analyst-avatar">RA</span></div></header>
       {project&&<WorkflowRail active="/" projectId={project.id} counts={{surveys:project.stats.surveys,topics:project.stats.topics,sources:project.stats.sources,claims:project.stats.numericClaims,insights:project.insights.length,openReviews:project.stats.openReviews,published:project.stats.publications,monitors:project.stats.monitors}}/>}
-      <div className="content">
+      <div className="content research-content">
         {error && <div className="error"><span>!</span>{error}<button onClick={() => setError("")}>×</button></div>}
         {project?.stale && <div className="error"><span>!</span>{STALE_NOTICE}</div>}
         {project ? <>
@@ -125,6 +128,7 @@ export default function Home() {
           {project.stats.openReviews>0&&<section className="decision-callout"><div><small>YOUR NEXT DECISION</small><strong>{project.workItems.find(x=>x.status==="open")?.title}</strong><p>Human review keeps material claims and publication decisions trusted.</p></div><button className="button" onClick={()=>setReview(project.workItems.find(x=>x.status==="open")||null)}>Review now →</button></section>}
           <section className="panel pipeline-panel" id="pipeline">
             <div className="panel-title"><div><small>RESEARCH PIPELINE</small><h2>Annual reports → validated market intelligence</h2></div><button className="button" onClick={run} disabled={Boolean(busy) || !project.documents.length}>{project.status === "draft" ? "Start pipeline" : "Rerun pipeline"}</button></div>
+            {project.status === "running" && <div className="agent-presence"><AgentGlyph/><div><small>{activeWorker.name} is working</small><strong>{activeTask}</strong></div><span className="agent-pulse" aria-hidden="true"><i/><i/><i/></span></div>}
             <div className="pipeline">{stages.map((s, i) => <div className={`stage ${i < activeIndex ? "done" : i === activeIndex ? "active" : ""}`} key={s[0]}><span className="num">{i < activeIndex ? "✓" : `0${i + 1}`}</span><strong>{s[1]}</strong><small>{s[2]}</small></div>)}</div>
             <details className="pipeline-explainer" open={project.status === "running" || project.status === "review"}>
               <summary><span>What runs at each stage</span><small>{project.metrics.analyst ? `Current analyst: ${project.metrics.analyst}` : "Deterministic by default · LLM used only for analysis"}</small></summary>
@@ -133,7 +137,7 @@ export default function Home() {
                 const status = i < activeIndex || project.status === "complete" ? "complete" : i === activeIndex ? (project.status === "review" ? "waiting" : "running") : "queued";
                 const analyst = i === 3 && project.analyst ? project.analyst : worker.name;
                 const progress = status === "complete" ? 100 : status === "waiting" ? 88 : status === "running" ? 64 : 0;
-                return <article className={`worker ${status}`} key={worker.name}><div><span className="worker-index">0{i + 1}</span><span className="worker-status">{status}</span></div><h3>{analyst}</h3><b>{worker.kind}</b><p>{worker.description}</p><div className="worker-progress"><i style={{ width: `${progress}%` }} /></div><small>OUTPUT · {worker.output}</small></article>;
+                return <article className={`worker ${status}`} key={worker.name}><div><span className="worker-index">0{i + 1}</span><span className="worker-status">{status}</span></div><h3>{analyst}</h3><b>{worker.kind}</b>{status==="running"?<div className="worker-task"><AgentGlyph compact/><span><small>Current task</small>{activeTask}</span></div>:<p>{worker.description}</p>}<div className="worker-progress"><i style={{ width: `${progress}%` }} /></div><small>OUTPUT · {worker.output}</small></article>;
               })}</div>
               <div className="activity-head"><strong>Live activity</strong><span>Operational trace · newest first</span></div>
               <div className="activity-stream">{project.metrics.events.length ? [...project.metrics.events].reverse().slice(0, 10).map(event => <div className={`activity-event ${event.kind}`} key={event.id}><time>{new Date(event.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time><span>{event.stage}</span><p>{event.message}</p></div>) : <div className="activity-empty">Start the pipeline to see extraction, validation and analyst activity here.</div>}</div>
@@ -153,7 +157,7 @@ export default function Home() {
     {showNew && <Modal title="New research project" onClose={() => projects.length && setShowNew(false)}><form onSubmit={createProject}><label>Project name<input name="name" required placeholder="European automotive outlook" /></label><label>Research objective<textarea name="objective" required placeholder="Compare competitive position, financial performance, segments, demand signals, risks and opportunities." /></label><label>Geography<input name="geography" required defaultValue="Europe" /></label><button className="button wide" disabled={Boolean(busy)}>{busy || "Create project"}</button></form></Modal>}
     {showUpload && <Modal title="Upload annual report" onClose={() => setShowUpload(false)}><form onSubmit={upload}><label className="file">Annual report PDF<input name="file" type="file" accept="application/pdf" required onChange={prefillFromFile} /><span>Searchable PDF · max 40 MB</span></label><label>Company<input name="company" required placeholder="BMW Group" /></label><label>Reporting year<input name="year" type="number" min="1990" max="2027" placeholder="Read from the PDF if left blank" /></label><button className="button wide" disabled={Boolean(busy)}>{busy || "Extract and add source"}</button></form></Modal>}
     {review && <ReviewModal key={review.id} item={review} busy={busy} onClose={() => setReview(null)} onDecide={decide} />}
-    {busy && <div className="busy"><span className="spinner" /><strong>{busy}</strong><small>This may take a moment for large reports.</small></div>}
+    {busy && <div className="busy"><AgentGlyph compact/><strong>{busy}</strong><small>{project?.status==="running"?activeTask:"Working on your request…"}</small></div>}
   </div>;
 }
 
@@ -169,6 +173,7 @@ function prefillFromFile(event: React.ChangeEvent<HTMLInputElement>) {
 }
 function Metric({ label, value, detail, warm = false }: { label: string; value: number; detail: string; warm?: boolean }) { return <article className="metric"><span>{label}</span><strong>{value}</strong><small className={warm ? "warm" : ""}>{detail}</small></article>; }
 function Empty({ title, text, action, onClick }: { title: string; text: string; action?: string; onClick?: () => void }) { return <div className="empty"><span>◇</span><strong>{title}</strong><p>{text}</p>{action && <button className="ghost" onClick={onClick}>{action}</button>}</div>; }
+function AgentGlyph({compact=false}:{compact?:boolean}) { return <span className={`agent-glyph ${compact?"compact":""}`} aria-hidden="true"><i className="agent-antenna"/><span className="agent-face"><i/><i/></span><b/></span>; }
 function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) { return <div className="modal-bg" onMouseDown={e => e.target === e.currentTarget && onClose()}><div className="modal"><div className="modal-head"><h2>{title}</h2><button onClick={onClose}>×</button></div>{children}</div></div>; }
 function ReviewModal({ item, busy, onClose, onDecide }: { item: WorkItem; busy: string; onClose: () => void; onDecide: (action: "approve" | "reject", claim?: string, note?: string, durationSeconds?: number) => void }) {
   const [openedAt] = useState(() => Date.now()); const elapsed = () => (Date.now() - openedAt) / 1000;

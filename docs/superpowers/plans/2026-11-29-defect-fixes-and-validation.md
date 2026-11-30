@@ -1,4 +1,4 @@
-# Axon Research OS: Defect Fixes and Validation Upgrade Implementation Plan
+# Market Research Workspace: Defect Fixes and Validation Upgrade Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -92,7 +92,7 @@ Evidence key: **[R]** reproduced by a read-only check, **[C]** from reading the 
 
 - [ ] **Step 1:** Run `npm run dev:all`. Expected today: `Error: spawn EINVAL`.
 - [ ] **Step 2:** Replace both spawns with `spawn("npm run dev", { stdio: "inherit", shell: true })` and `spawn("npm run worker", …)` (one command string, no args array, no `npm.cmd` branch). When either child exits, kill the other and exit with its code.
-- [ ] **Step 3:** Run `npm run dev:all`. Expected: `Axon worker ready (worker-…)` and Next's `Ready` line; Ctrl+C stops both.
+- [ ] **Step 3:** Run `npm run dev:all`. Expected: `Research worker ready (worker-…)` and Next's `Ready` line; Ctrl+C stops both.
 - [ ] **Step 4:** Commit: `fix: start web and worker on Windows`.
 
 ### Task 2: Overview keeps the selected project (A2)

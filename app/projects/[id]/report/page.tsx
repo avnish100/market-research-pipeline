@@ -130,7 +130,7 @@ export default async function ReportPage({ params }: Props) {
       </table> : <p className="rp-lede">No review items were triggered.</p>}
     </section>
 
-    <footer className="rp-foot">Axon Research OS · source-linked, human-reviewed proof of concept. Validate material conclusions against the original filings before external use.</footer>
+    <footer className="rp-foot">Source-linked, human-reviewed proof of concept. Validate material conclusions against the original filings before external use.</footer>
   </div>;
 }
 

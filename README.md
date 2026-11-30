@@ -1,4 +1,4 @@
-# Axon Research OS
+# Market Research Workspace
 
 A local-first research operations application with human-in-the-loop controls. It turns research demand into a plan, collects files and public webpages, validates evidence, runs traceable analysis, routes exceptions to reviewers, publishes versioned reports, and monitors sources for change. Automotive annual reports remain the bundled proof-of-concept dataset, but the workspace and planning model are general-purpose.
 
@@ -21,7 +21,7 @@ Open http://localhost:3000.
 | Overview | Runs the extraction, cleaning, validation, analysis, review and delivery pipeline with live operational events |
 | Survey Intelligence | Builds multi-question surveys, publishes anonymous response links, and imports CSV/XLSX responses |
 | Research Planner | Creates demand topics, readiness scores, evidence requirements and acceptance-tested collection tasks |
-| Evidence Hub | Versions PDF, CSV, XLSX, TXT and public-web evidence, with classification and human approval |
+| Evidence Hub | Versions PDF, CSV, XLSX, TXT and public-web evidence, continuously scores source health, and tracks unresolved knowledge gaps |
 | Insight Discovery | Presents evidence-backed findings and coverage gaps |
 | Report Studio | Edits and previews Markdown, blocks publication on open reviews, and creates immutable snapshots |
 | Living Updates | Schedules URL checks; changed sources become new versions and human review items |
@@ -37,16 +37,22 @@ Two readers feed the conflict check. Figures stated in prose ("Group revenues re
 
 Analysis takes evidence for each research theme company by company, so one company with more text cannot crowd out the others. Themes with no evidence, overall or for some companies, appear as report caveats and in the run metrics; a theme with no evidence at all raises a review item before delivery. The Research Planner uses the same coverage for readiness, and survey responses for demand.
 
+### Continuous evidence health (OpenAI Decisions API)
+
+The Evidence Hub maintains a persistent scorecard for every source and a knowledge-gap register for the project. With `OPENAI_API_KEY` set, it sends bounded score questions to `POST /v1/decisions` using `gpt-6-luna`: source quality, relevance to the project objective, and usable completeness. Freshness, approval status, provenance, source diversity, company/theme coverage, and methodological requirements are checked deterministically. The UI shows each dimension, the Decisions confidence, the scoring method, and every open gap.
+
+Scoring runs after source ingestion, approval, detected source changes and pipeline completion; the background worker also performs a daily check. **Rescore now** runs it immediately. If Decisions is unavailable or no OpenAI key is configured, the workspace completes the assessment with an explicitly labelled deterministic fallback. `OPENAI_DECISIONS_MODEL` defaults to `gpt-6-luna`.
+
 ### Optional LLM analysis (OpenAI or Gemini)
 
-An API key is optional. Without one, Axon uses its deterministic extractive analyst. With a key, the analysis stage writes the insights with an LLM. Set one of these keys in `.env.local`:
+An API key is optional. Without one, the workspace uses its deterministic extractive analyst. With a key, the analysis stage writes the insights with an LLM. Set one of these keys in `.env.local`:
 
 | Provider | Key | Model variable (default) |
 |---|---|---|
 | Google Gemini | `GEMINI_API_KEY` | `GEMINI_MODEL` (`gemini-3.8-flash`) |
 | OpenAI | `OPENAI_API_KEY` | `OPENAI_MODEL` (`gpt-5-mini`) |
 
-If both keys are set, Gemini is used. To choose explicitly, set `LLM_PROVIDER=gemini`, `openai` or `none`. Gemini is called through Google's OpenAI-compatible endpoint. Each call has a time limit (`LLM_TIMEOUT_MS`, default 45 seconds). If a model is busy, too slow or returns nothing usable, Axon tries the backup models (`GEMINI_FALLBACK_MODELS` or `OPENAI_FALLBACK_MODELS`), then falls back to the deterministic analyst. The run page shows which one wrote the insights. Restart `npm run dev` after you change `.env.local`.
+If both keys are set, Gemini is used. To choose explicitly, set `LLM_PROVIDER=gemini`, `openai` or `none`. Gemini is called through Google's OpenAI-compatible endpoint. Each call has a time limit (`LLM_TIMEOUT_MS`, default 45 seconds). If a model is busy, too slow or returns nothing usable, the workspace tries the backup models (`GEMINI_FALLBACK_MODELS` or `OPENAI_FALLBACK_MODELS`), then falls back to the deterministic analyst. The run page shows which one wrote the insights. Restart `npm run dev` after you change `.env.local`.
 
 ## Sample data
 
@@ -93,9 +99,10 @@ The run page records how long each stage took, how long review windows were open
 | Clean | Evidence cleaner | Deterministic | Normalized, deduplicated evidence without common boilerplate |
 | Validate | Claims validator | Deterministic | Standardized KPI claims and conflict review items |
 | Analyse | Market analyst | LLM with deterministic fallback | Evidence-linked findings across financials, electrification, segments, demand, risks and opportunities |
+| Control | Evidence health controller | OpenAI Decisions with deterministic fallback | Source rubric scores, confidence, completeness and persistent knowledge gaps |
 | Review | Review coordinator | Human checkpoint | Approved, rejected or selected values with an audit rationale |
 | Deliver | Report composer | Deterministic | Visual and Markdown reports with sources, caveats and review history |
 
-The pipeline orchestrator runs the workers in sequence, records their timings, tries configured backup analysis models when necessary, and pauses at the review stage whenever material exceptions remain. Only the market analyst can send selected evidence passages to an external model; every other stage runs locally.
+The pipeline orchestrator runs the workers in sequence, records their timings, tries configured backup analysis models when necessary, and pauses at the review stage whenever material exceptions remain. The market analyst can send selected evidence passages to the configured analysis model. The evidence health controller can send source excerpts and metadata to OpenAI Decisions when `OPENAI_API_KEY` is set; all deterministic ingestion, cleaning, validation and report composition remains local.
 
-All local state lives in `data/`. The database uses Node's built-in SQLite driver; uploads remain on disk and are never sent anywhere unless LLM analysis is enabled. When it is enabled, selected passages go to OpenAI or Google, depending on the provider. URL ingestion blocks loopback, private and link-local addresses, follows at most three validated redirects, and limits fetched content to 5 MB.
+All local state lives in `data/`. The database uses Node's built-in SQLite driver; uploads remain on disk unless LLM analysis or Decisions-based evidence scoring is enabled. Analysis passages go to OpenAI or Google depending on the provider; evidence scoring excerpts go to OpenAI when `OPENAI_API_KEY` is set. URL ingestion blocks loopback, private and link-local addresses, follows at most three validated redirects, and limits fetched content to 5 MB.
